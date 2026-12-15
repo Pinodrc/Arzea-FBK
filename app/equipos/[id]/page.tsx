@@ -91,6 +91,8 @@ export default async function Equipo({ params, searchParams }: { params: Promise
   const selfDone = !!openSelf && inSelf && !!votesOf[openSelf.id]?.[myId];
   const kindName = (k: string) => (k === 'self' ? 'Autoevaluación' : 'General');
   const roundLabel = (r: Round) => `${kindName(r.kind)} ${r.number}${r.name ? ` · ${r.name}` : ''}`;
+  const resLabel = (r: Round) => (r.status === 'open' ? `${roundLabel(r)} (provisional)` : roundLabel(r));
+  type Prog = { ok: boolean; done?: number; total?: number } | null;
   const fmt = (n: number) => n.toFixed(1).replace('.', ',');
   const canVote = isPlayer || inPeer || inSelf;
   const canMedias = isPlayer || hasSelfHistory;
@@ -195,7 +197,8 @@ export default async function Equipo({ params, searchParams }: { params: Promise
               ) : openPeer ? (
                 <>
                   <p className="small"><b>{peerDone ? '✓ Ya has votado a todos' : 'Abierta: te falta votar'}</b></p>
-                  <Link className="btn btn-sm" href={`/equipos/${id}?v=votar&k=general`}>{peerDone ? 'Revisar mis votos' : 'Votar ahora'}</Link>
+                  <Link className="btn btn-sm" href={`/equipos/${id}?v=votar&k=general`}>{peerDone ? 'Revisar mis votos' : 'Votar ahora'}</Link>{' '}
+                  {peerDone && <Link className="btn btn-ghost btn-sm" href={`/equipos/${id}?v=club`}>Ver resultados provisionales</Link>}
                 </>
               ) : (<p className="muted small" style={{ margin: 0 }}>Ahora mismo no hay ninguna abierta.</p>)}
             </section>
@@ -230,6 +233,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
               <h2 style={{ fontSize: '1.3rem' }}>{roundLabel(openPeer)}</h2>
               <p className="muted">Puntúa a cada compañero del 1 al 10 con las barras. El voto es secreto: nadie ve lo que pones, ni siquiera el entrenador. Puedes cambiarlo hasta que se cierre la encuesta.</p>
               <p style={{ margin: 0 }}><b>Has votado a {doneCount} de {targets.length} compañeros.</b>{pr?.ok ? ` Han terminado ${pr.done} de ${pr.total} jugadores.` : ''}</p>
+              {peerDone && (<p style={{ margin: '12px 0 0' }}><Link className="btn btn-sm" href={`/equipos/${id}?v=club`}>Ver resultados provisionales</Link></p>)}
             </section>
             {targets.length === 0 && <p className="muted">Todavía no hay compañeros a los que votar.</p>}
             {targets.map((t) => {
@@ -298,8 +302,8 @@ export default async function Equipo({ params, searchParams }: { params: Promise
     const myTpl = positions.find((x) => x.key === subj?.position)?.axis_template ?? 'campo';
     const myAxes = axesOf(myTpl);
     const hSel = myAxes.find((a) => a.key === sp.h) ?? null;
-    const closedPeer = closedRounds.filter((r) => r.kind === 'peer');
-    const closedSelf = closedRounds.filter((r) => r.kind === 'self');
+    const closedPeer = rounds.filter((r) => r.kind === 'peer');
+    const closedSelf = rounds.filter((r) => r.kind === 'self');
     type Res = { ok: boolean; error?: string; results?: RoundResult[] } | null;
     const fetchRes = async (rid: string) => ((await supabase.rpc('round_results', { p_round: rid })).data as Res);
     const [peerAsc, selfAsc] = await Promise.all([
@@ -349,14 +353,16 @@ export default async function Equipo({ params, searchParams }: { params: Promise
 
     let octagon: React.ReactNode;
     if (!sel) {
-      octagon = <section className="card" style={{ marginBottom: 20 }}><p className="muted" style={{ margin: 0 }}>Todavía no hay encuestas generales cerradas. Cuando el entrenador cierre una, tu radar aparecerá aquí.</p></section>;
+      octagon = <section className="card" style={{ marginBottom: 20 }}><p className="muted" style={{ margin: 0 }}>Todavía no hay encuestas generales. En cuanto haya votos suficientes (de al menos 3 personas), tu radar aparecerá aquí.</p></section>;
     } else {
       const curX = peerAsc.find((x) => x.r.id === sel.id)!;
+      const pg = sel.status === 'open' ? ((await supabase.rpc('round_progress', { p_round: sel.id })).data as Prog) : null;
+      const provBanner = pg?.ok ? <p className="notice notice-ok">Resultados provisionales: han votado {pg.done}/{pg.total} personas. Se actualizan con cada voto y la encuesta sigue abierta.</p> : null;
       const prevX = [...peerAsc].reverse().find((x) => x.r.number < sel.number);
       const selfX = [...selfAsc].sort((a, b) => Math.abs(a.r.number - sel.number) - Math.abs(b.r.number - sel.number))[0];
       const picker = (
         <nav className="round-pick" aria-label="Encuestas generales">
-          {closedPeer.map((r) => (<Link key={r.id} href={href(r.id, hSel?.key)} aria-current={r.id === sel.id ? 'true' : undefined}>{roundLabel(r)}</Link>))}
+          {closedPeer.map((r) => (<Link key={r.id} href={href(r.id, hSel?.key)} aria-current={r.id === sel.id ? 'true' : undefined}>{resLabel(r)}</Link>))}
         </nav>
       );
       const mine = curX.res?.ok ? (curX.res.results ?? []).find((x) => x.user_id === subjId) : undefined;
@@ -366,15 +372,16 @@ export default async function Equipo({ params, searchParams }: { params: Promise
       octagon = (
         <>
           {picker}
+          {provBanner}
           <section className="card" style={{ marginBottom: 20 }}>
-            <h2 style={{ fontSize: '1.3rem' }}>{who ? 'Mis medias' : `Medias de ${subjName}`} · {roundLabel(sel)}</h2>
+            <h2 style={{ fontSize: '1.3rem' }}>{who ? 'Mis medias' : `Medias de ${subjName}`} · {resLabel(sel)}</h2>
             {!curX.res?.ok && <p className="notice notice-error">{curX.res?.error ?? 'No se han podido cargar los resultados.'}</p>}
             {curX.res?.ok && !mine && <p className="muted" style={{ margin: 0 }}>{who ? 'En esta encuesta todavía nadie te ha votado.' : 'En esta encuesta todavía nadie ha votado a esta persona.'}</p>}
-            {mine && !mine.scores && <p className="muted" style={{ margin: 0 }}>{who ? 'Aún hay pocos votos para mostrar tus medias' : 'Aún hay pocos votos para mostrar sus medias'} (hacen falta al menos 3).</p>}
+            {mine && !mine.scores && <p className="muted" style={{ margin: 0 }}>{who ? 'Aún hay pocos votos para mostrar tus medias' : 'Aún hay pocos votos para mostrar sus medias'} (hacen falta votos de al menos 3 personas).</p>}
             {mine?.scores && (
               <>
                 <Radar
-                  title={`Mis medias en ${roundLabel(sel)}`}
+                  title={`Mis medias en ${resLabel(sel)}`}
                   labels={axesOf(mine.template).map((a) => a.label)}
                   series={[
                     { name: 'Equipo', values: vals(mine.template, mine.scores), color: '#1864ab' },
@@ -385,7 +392,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                 <div className="legend">
                   <span><i style={{ borderColor: '#1864ab' }} />Equipo</span>
                   {mySelf && <span><i style={{ borderColor: '#e64980', borderTopStyle: 'dashed' }} />Autoevaluación</span>}
-                  {prevX && prevMine?.scores && <span><i style={{ borderColor: '#868e96', borderTopStyle: 'dashed' }} />{roundLabel(prevX.r)}</span>}
+                  {prevX && prevMine?.scores && <span><i style={{ borderColor: '#868e96', borderTopStyle: 'dashed' }} />{resLabel(prevX.r)}</span>}
                 </div>
                 {mySelf && <p style={{ margin: '8px 0 0' }}><span className="lock">{lockSelf}</span></p>}
                 <ul className="axis-list" style={{ marginTop: 12 }}>
@@ -422,7 +429,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
               <Radar title="Media de todo lo votado" labels={myAxes.map((a) => a.label)} series={[{ name: 'Media de todo lo votado', values: myAxes.map((a) => avgAll[a.key] ?? null), color: '#1864ab' }]} />
               <p className="muted small" style={{ margin: 0 }}>Es la media de lo que {who ? 'te' : 'le'} han votado en {allScores.length} {allScores.length === 1 ? 'encuesta general' : 'encuestas generales'}.</p>
             </>
-          ) : (<p className="muted small">Cuando haya una encuesta general cerrada con votos suficientes {who ? 'verás aquí tu octógono.' : 'saldrá aquí su octógono.'}</p>)}
+          ) : (<p className="muted small">En cuanto haya votos suficientes (de al menos 3 personas) {who ? 'verás aquí tu octógono.' : 'saldrá aquí su octógono.'}</p>)}
           <h3 style={{ margin: '20px 0 4px' }}>{who ? 'Mis autoevaluaciones' : 'Sus autoevaluaciones'} <span className="lock">{lockSelf}</span></h3>
           {selfScoresAll.length > 0 ? (
             <>
@@ -437,7 +444,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                 </>
               ) : (<p className="muted small" style={{ marginTop: 12 }}>La gráfica de evolución saldrá cuando haya 3 autoevaluaciones. De momento hay {selfScoresAll.length}.</p>)}
             </>
-          ) : (<p className="muted small">Todavía no hay autoevaluaciones cerradas.</p>)}
+          ) : (<p className="muted small">Todavía no hay autoevaluaciones.</p>)}
         </section>
       </>
     );
@@ -445,8 +452,8 @@ export default async function Equipo({ params, searchParams }: { params: Promise
     const { data: ax } = await supabase.from('axes').select('template_key,sort,key,label,low,high').order('sort');
     const axes = (ax ?? []) as Axis[];
     const axesOf = (tpl: string) => axes.filter((a) => a.template_key === tpl);
-    const closedPeer = closedRounds.filter((r) => r.kind === 'peer');
-    const closedSelf = closedRounds.filter((r) => r.kind === 'self');
+    const closedPeer = rounds.filter((r) => r.kind === 'peer');
+    const closedSelf = rounds.filter((r) => r.kind === 'self');
     const tab2 = sp.t === 'auto' ? 'auto' : 'general';
     const toggle = (
       <nav className="round-pick" aria-label="Tipo de estadísticas">
@@ -458,12 +465,12 @@ export default async function Equipo({ params, searchParams }: { params: Promise
       const selS = closedSelf.find((r) => r.id === sp.s) ?? closedSelf[0];
       const lockText = isAdmin ? '🔒 Solo tú, como entrenador, ves las de todos; cada jugador ve únicamente la suya' : '🔒 Solo tú y tu entrenador';
       if (!selS) {
-        body = <div className="card"><p className="muted" style={{ margin: 0 }}>Todavía no hay autoevaluaciones cerradas. Cuando el entrenador cierre una, aparecerá aquí. <span className="lock">{lockText}</span></p></div>;
+        body = <div className="card"><p className="muted" style={{ margin: 0 }}>Todavía no hay autoevaluaciones. Aparecerán en cuanto alguien responda. <span className="lock">{lockText}</span></p></div>;
       } else {
         const rs = (await supabase.rpc('round_results', { p_round: selS.id })).data as { ok: boolean; error?: string; results?: RoundResult[] } | null;
         const pickerS = (
           <nav className="round-pick" aria-label="Autoevaluaciones">
-            {closedSelf.map((r) => (<Link key={r.id} href={`/equipos/${id}?v=club&t=auto&s=${r.id}`} aria-current={r.id === selS.id ? 'true' : undefined}>{roundLabel(r)}</Link>))}
+            {closedSelf.map((r) => (<Link key={r.id} href={`/equipos/${id}?v=club&t=auto&s=${r.id}`} aria-current={r.id === selS.id ? 'true' : undefined}>{resLabel(r)}</Link>))}
           </nav>
         );
         if (!rs?.ok) {
@@ -508,18 +515,20 @@ export default async function Equipo({ params, searchParams }: { params: Promise
     } else {
     const sel = closedPeer.find((r) => r.id === sp.r) ?? closedPeer[0];
     if (!sel) {
-      body = <div className="card"><p className="muted" style={{ margin: 0 }}>Todavía no hay estadísticas. Aparecerán cuando el entrenador cierre una encuesta general y haya votos suficientes (mínimo 3 por jugador).</p></div>;
+      body = <div className="card"><p className="muted" style={{ margin: 0 }}>Todavía no hay estadísticas. Las medias de cada jugador salen en cuanto le han votado al menos 3 personas, aunque la encuesta siga abierta.</p></div>;
     } else {
       type Res = { ok: boolean; error?: string; results?: RoundResult[] } | null;
       const fetchRes = async (rid: string) => ((await supabase.rpc('round_results', { p_round: rid })).data as Res);
       const cur = await fetchRes(sel.id);
+      const pg = sel.status === 'open' ? ((await supabase.rpc('round_progress', { p_round: sel.id })).data as Prog) : null;
+      const provBanner = pg?.ok ? <p className="notice notice-ok">Resultados provisionales: han votado {pg.done}/{pg.total} personas. Se actualizan con cada voto y la encuesta sigue abierta.</p> : null;
       const selfRound = [...closedSelf].sort((a, b) => Math.abs(a.number - sel.number) - Math.abs(b.number - sel.number))[0];
       const selfRes = selfRound ? await fetchRes(selfRound.id) : null;
       const selfOf = (uid: string): Record<string, number> | null =>
         selfRes?.ok ? ((selfRes.results ?? []).find((x) => x.user_id === uid)?.scores ?? null) : null;
       const picker = (
         <nav className="round-pick" aria-label="Encuestas generales">
-          {closedPeer.map((r) => (<Link key={r.id} href={`/equipos/${id}?v=club&r=${r.id}`} aria-current={r.id === sel.id ? 'true' : undefined}>{roundLabel(r)}</Link>))}
+          {closedPeer.map((r) => (<Link key={r.id} href={`/equipos/${id}?v=club&r=${r.id}`} aria-current={r.id === sel.id ? 'true' : undefined}>{resLabel(r)}</Link>))}
         </nav>
       );
       if (!cur?.ok) {
@@ -548,6 +557,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
         body = (
           <>
             {picker}
+            {provBanner}
             <div className="club-grid">
               {avgCampo && (
                 <section className="card">
@@ -587,7 +597,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                               ...(sv ? [{ name: 'Autoevaluación', values: vals(o.template, sv), color: '#e64980', dashed: true }] : []),
                             ]}
                           />
-                        ) : (<p className="muted small" style={{ margin: '8px 0 0' }}>Pocos votos: hacen falta al menos 3 para mostrar las medias.</p>)}
+                        ) : (<p className="muted small" style={{ margin: '8px 0 0' }}>Pocos votos: hacen falta votos de al menos 3 personas para mostrar las medias.</p>)}
                       </section>
                     );
                   })}
