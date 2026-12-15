@@ -6,7 +6,7 @@ export type Member = {
   status: 'pending' | 'active' | 'rejected';
   position: string | null;
   is_owner?: boolean;
-  profiles: { display_name: string; is_ghost?: boolean } | null;
+  profiles: { display_name: string; is_ghost?: boolean; photo_url?: string | null } | null;
 };
 export type Result = { ok: boolean; error?: string; [k: string]: unknown } | null;
 export type FormState = { ok: boolean; message: string } | null;

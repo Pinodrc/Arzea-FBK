@@ -51,14 +51,17 @@ export async function saveVote(_: FormState, fd: FormData): Promise<FormState> {
   for (const k of keys) {
     if (fd.get(`u_${k}`)) { scores[k] = null; continue; }
     const n = Number(fd.get(`s_${k}`));
-    if (!Number.isInteger(n) || n < 1 || n > 10) return { ok: false, message: 'Cada eje debe valer de 1 a 10.' };
+    if (!Number.isInteger(n) || n < 1 || n > 10) return { ok: false, message: 'Cada habilidad debe valer de 1 a 10.' };
     scores[k] = n;
   }
-  return run(
-    team,
-    (s) => s.rpc('save_vote', { p_round: text(fd, 'round'), p_target: text(fd, 'target'), p_scores: scores }),
-    'Guardado ✓',
-  );
+  if (!UUID.test(team)) redirect('/equipos');
+  const supabase = await createClient();
+  const { data, error } = await supabase.rpc('save_vote', { p_round: text(fd, 'round'), p_target: text(fd, 'target'), p_scores: scores });
+  const r = data as Result;
+  if (error || !r?.ok) return { ok: false, message: r?.error ?? 'No se ha podido completar.' };
+  revalidatePath(`/equipos/${team}`);
+  if (r.closed === true) go(`/equipos/${team}`, { v: 'medias', aviso: 'Eras la última persona en responder: la encuesta se ha cerrado sola y ya puedes ver los resultados.' });
+  return { ok: true, message: 'Guardado ✓' };
 }
 
 export async function unlinkMember(_: FormState, fd: FormData): Promise<FormState> {

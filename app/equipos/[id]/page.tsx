@@ -3,6 +3,7 @@ import { notFound, redirect } from 'next/navigation';
 import ActionForm from '../../../components/ActionForm';
 import CancelButton from '../../../components/CancelButton';
 import Avatar from '../../../components/Avatar';
+import PhotoUpload from '../../../components/PhotoUpload';
 import Notices from '../../../components/Notices';
 import LineChart from '../../../components/LineChart';
 import Radar from '../../../components/Radar';
@@ -27,7 +28,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
 
   const [{ data: team }, { data: m }, { data: p }] = await Promise.all([
     supabase.from('teams').select('id,name,created_by').eq('id', id).maybeSingle(),
-    supabase.from('memberships').select('user_id,role,status,position,is_owner,profiles(display_name,is_ghost)').eq('team_id', id),
+    supabase.from('memberships').select('user_id,role,status,position,is_owner,profiles(display_name,is_ghost,photo_url)').eq('team_id', id),
     supabase.from('positions').select('key,label,plural,sort,axis_template').order('sort'),
   ]);
   if (!team) notFound();
@@ -52,7 +53,10 @@ export default async function Equipo({ params, searchParams }: { params: Promise
   const isCoach = me.role === 'coach';
   const isAdmin = isCoach || isOwner;
   const isPlayer = me.role === 'player';
-  const active = members.filter((x) => x.status === 'active');
+  const posRank = (k: string | null) => { const i = positions.findIndex((x) => x.key === k); return i === -1 ? 99 : i; };
+  const byPos = (a: Member, b: Member) => posRank(a.position) - posRank(b.position) || (a.profiles?.display_name ?? '').localeCompare(b.profiles?.display_name ?? '', 'es');
+  const active = members.filter((x) => x.status === 'active').sort(byPos);
+  const photoOf = (uid: string) => members.find((x) => x.user_id === uid)?.profiles?.photo_url ?? null;
   const pending = members.filter((x) => x.status === 'pending');
   const { data: rd } = await supabase.from('rounds').select('id,number,name,status,kind').eq('team_id', id).order('number', { ascending: false });
   const rounds = (rd ?? []) as Round[];
@@ -90,7 +94,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
   const fmt = (n: number) => n.toFixed(1).replace('.', ',');
   const canVote = isPlayer || inPeer || inSelf;
   const canMedias = isPlayer || hasSelfHistory;
-  const allowed = ['plantilla', 'ejes', 'club'].concat(canVote ? ['votar'] : [], canMedias ? ['medias'] : [], isAdmin ? ['gestion'] : []);
+  const allowed = ['plantilla', 'ejes', 'club'].concat(canVote ? ['votar'] : [], canMedias ? ['medias'] : [], isAdmin ? ['gestion', 'jugador'] : []);
   const pending_vote = (!!openPeer && inPeer && !peerDone) || (!!openSelf && inSelf && !selfDone);
   const view = sp.v && allowed.includes(sp.v) ? sp.v : pending_vote ? 'votar' : 'plantilla';
   const nameOf = (x: Member) => x.profiles?.display_name || 'Sin nombre';
@@ -119,10 +123,13 @@ export default async function Equipo({ params, searchParams }: { params: Promise
               <div className="card" style={{ padding: '4px 16px' }}>
                 {list.map((x) => (
                   <div className="row" key={x.user_id}>
-                    <Avatar name={nameOf(x)} position={x.position} />
+                    <Avatar name={nameOf(x)} position={x.position} photo={x.profiles?.photo_url} />
                     <span className="grow"><b>{nameOf(x)}</b>{x.user_id === auth.user!.id ? ' (tú)' : ''}</span>
                     {x.is_owner ? <span className="chip chip-plain">Creador</span> : x.role === 'coach' ? <span className="chip chip-plain">Entrenador</span> : null}
                     {x.profiles?.is_ghost && <span className="chip chip-plain">Aún no ha entrado</span>}
+                    {isAdmin && (
+                      <Link className="btn btn-ghost btn-sm" href={`/equipos/${id}?v=jugador&u=${x.user_id}`}>Ver medias</Link>
+                    )}
                   </div>
                 ))}
               </div>
@@ -232,7 +239,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                 <details key={t.user_id} className="card vote-card axis-detail" open={!saved}>
                   <summary>
                     <span className="vc-sum">
-                      <Avatar name={nameOf(t)} position={t.position} />
+                      <Avatar name={nameOf(t)} position={t.position} photo={t.profiles?.photo_url} />
                       <b>{nameOf(t)}</b>
                       {saved ? <span className="vote-done">✓ Votado</span> : <span className="muted small">Pendiente</span>}
                     </span>
@@ -279,12 +286,16 @@ export default async function Equipo({ params, searchParams }: { params: Promise
         );
       }
     }
-  } else if (view === 'medias') {
+  } else if (view === 'medias' || view === 'jugador') {
     const { data: ax } = await supabase.from('axes').select('template_key,sort,key,label,low,high').order('sort');
     const axes = (ax ?? []) as Axis[];
     const axesOf = (tpl: string) => axes.filter((a) => a.template_key === tpl);
-    const myId = auth.user!.id;
-    const myTpl = positions.find((x) => x.key === me.position)?.axis_template ?? 'campo';
+    const subjId = view === 'jugador' && isAdmin && sp.u && active.some((x) => x.user_id === sp.u) ? sp.u : myId;
+    const subj = active.find((x) => x.user_id === subjId);
+    const who = subjId === myId;
+    const subjName = subj?.profiles?.display_name || 'este jugador';
+    const lockSelf = who ? '🔒 Solo tú y tu entrenador' : '🔒 Solo la ves tú, como entrenador, y el propio jugador';
+    const myTpl = positions.find((x) => x.key === subj?.position)?.axis_template ?? 'campo';
     const myAxes = axesOf(myTpl);
     const hSel = myAxes.find((a) => a.key === sp.h) ?? null;
     const closedPeer = closedRounds.filter((r) => r.kind === 'peer');
@@ -305,10 +316,10 @@ export default async function Equipo({ params, searchParams }: { params: Promise
     };
     const flagVs = (v: number, ref: number | null): 'up' | 'down' | 'same' | null => (ref === null ? null : v >= ref + 0.5 ? 'up' : v <= ref - 0.5 ? 'down' : 'same');
     const sel = closedPeer.find((r) => r.id === sp.r) ?? closedPeer[0];
-    const href = (r?: string, h?: string) => `/equipos/${id}?v=medias${r ? `&r=${r}` : ''}${h ? `&h=${h}` : ''}`;
+    const href = (r?: string, h?: string) => `/equipos/${id}?v=${view}${view === 'jugador' ? `&u=${subjId}` : ''}${r ? `&r=${r}` : ''}${h ? `&h=${h}` : ''}`;
 
     // Media de todo lo votado: todas las encuestas generales cerradas
-    const allScores = peerAsc.map((x) => scoresOf(x.res, myId)).filter((x): x is Record<string, number> => x !== null);
+    const allScores = peerAsc.map((x) => scoresOf(x.res, subjId)).filter((x): x is Record<string, number> => x !== null);
     const avgAll: Record<string, number> = {};
     for (const a of myAxes) {
       const v = allScores.map((sc) => sc[a.key]).filter((n): n is number => typeof n === 'number');
@@ -317,12 +328,18 @@ export default async function Equipo({ params, searchParams }: { params: Promise
     // Evolucion de mis autoevaluaciones: desde la tercera, con linea de mi media
     const selfVals: { label: string; value: number }[] = [];
     for (const x of selfAsc) {
-      const v = val(scoresOf(x.res, myId));
+      const v = val(scoresOf(x.res, subjId));
       if (v !== null) selfVals.push({ label: String(x.r.number), value: v });
     }
     const selfMean = selfVals.length ? selfVals.reduce((p, c) => p + c.value, 0) / selfVals.length : null;
     const selfPts = selfVals.map((p) => ({ ...p, flag: flagVs(p.value, selfMean) }));
 
+    const selfScoresAll = selfAsc.map((x) => scoresOf(x.res, subjId)).filter((x): x is Record<string, number> => x !== null);
+    const avgSelf: Record<string, number> = {};
+    for (const a of myAxes) {
+      const v = selfScoresAll.map((sc) => sc[a.key]).filter((n): n is number => typeof n === 'number');
+      if (v.length) avgSelf[a.key] = v.reduce((p, c) => p + c, 0) / v.length;
+    }
     const hPicker = (
       <nav className="round-pick" aria-label="Habilidad">
         <Link href={href(sel?.id)} aria-current={hSel ? undefined : 'true'}>Todas</Link>
@@ -342,18 +359,18 @@ export default async function Equipo({ params, searchParams }: { params: Promise
           {closedPeer.map((r) => (<Link key={r.id} href={href(r.id, hSel?.key)} aria-current={r.id === sel.id ? 'true' : undefined}>{roundLabel(r)}</Link>))}
         </nav>
       );
-      const mine = curX.res?.ok ? (curX.res.results ?? []).find((x) => x.user_id === myId) : undefined;
-      const prevMine = prevX?.res?.ok ? (prevX.res.results ?? []).find((x) => x.user_id === myId) : undefined;
-      const mySelf = scoresOf(selfX?.res ?? null, myId);
+      const mine = curX.res?.ok ? (curX.res.results ?? []).find((x) => x.user_id === subjId) : undefined;
+      const prevMine = prevX?.res?.ok ? (prevX.res.results ?? []).find((x) => x.user_id === subjId) : undefined;
+      const mySelf = scoresOf(selfX?.res ?? null, subjId);
       const vals = (tpl: string, sc: Record<string, number> | null | undefined) => axesOf(tpl).map((a) => sc?.[a.key] ?? null);
       octagon = (
         <>
           {picker}
           <section className="card" style={{ marginBottom: 20 }}>
-            <h2 style={{ fontSize: '1.3rem' }}>Mis medias · {roundLabel(sel)}</h2>
+            <h2 style={{ fontSize: '1.3rem' }}>{who ? 'Mis medias' : `Medias de ${subjName}`} · {roundLabel(sel)}</h2>
             {!curX.res?.ok && <p className="notice notice-error">{curX.res?.error ?? 'No se han podido cargar los resultados.'}</p>}
-            {curX.res?.ok && !mine && <p className="muted" style={{ margin: 0 }}>En esta encuesta todavía nadie te ha votado.</p>}
-            {mine && !mine.scores && <p className="muted" style={{ margin: 0 }}>Aún hay pocos votos para mostrar tus medias (hacen falta al menos 3).</p>}
+            {curX.res?.ok && !mine && <p className="muted" style={{ margin: 0 }}>{who ? 'En esta encuesta todavía nadie te ha votado.' : 'En esta encuesta todavía nadie ha votado a esta persona.'}</p>}
+            {mine && !mine.scores && <p className="muted" style={{ margin: 0 }}>{who ? 'Aún hay pocos votos para mostrar tus medias' : 'Aún hay pocos votos para mostrar sus medias'} (hacen falta al menos 3).</p>}
             {mine?.scores && (
               <>
                 <Radar
@@ -370,7 +387,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                   {mySelf && <span><i style={{ borderColor: '#e64980', borderTopStyle: 'dashed' }} />Autoevaluación</span>}
                   {prevX && prevMine?.scores && <span><i style={{ borderColor: '#868e96', borderTopStyle: 'dashed' }} />{roundLabel(prevX.r)}</span>}
                 </div>
-                {mySelf && <p style={{ margin: '8px 0 0' }}><span className="lock">🔒 Tu autoevaluación solo la ves tú y tu entrenador</span></p>}
+                {mySelf && <p style={{ margin: '8px 0 0' }}><span className="lock">{lockSelf}</span></p>}
                 <ul className="axis-list" style={{ marginTop: 12 }}>
                   {axesOf(mine.template).map((a) => {
                     const v = mine.scores![a.key];
@@ -380,7 +397,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                     return (
                       <li key={a.key}>
                         <b>{a.label}: {v != null ? fmt(v) : '—'}</b>
-                        {sv != null && <span className="muted small"> · tu autoevaluación: {fmt(sv)}</span>}
+                        {sv != null && <span className="muted small"> · {who ? 'tu autoevaluación' : 'su autoevaluación'}: {fmt(sv)}</span>}
                         {d !== null && d !== 0 && <span className={`delta ${d > 0 ? 'up' : 'down'}`}>{d > 0 ? '▲ +' : '▼ '}{fmt(d)} respecto a la anterior</span>}
                       </li>
                     );
@@ -395,25 +412,32 @@ export default async function Equipo({ params, searchParams }: { params: Promise
 
     body = (
       <>
+        {view === 'jugador' && (<p style={{ margin: '0 0 14px' }}><Link className="btn btn-ghost btn-sm" href={`/equipos/${id}`}>← Volver a la plantilla</Link></p>)}
         {octagon}
         <section className="card" style={{ marginBottom: 20 }}>
-          <h2 style={{ fontSize: '1.3rem' }}>Mi evolución</h2>
-          <h3 style={{ margin: '8px 0 4px' }}>Según mi equipo</h3>
+          <h2 style={{ fontSize: '1.3rem' }}>{who ? 'Mi evolución' : `Evolución de ${subjName}`}</h2>
+          <h3 style={{ margin: '8px 0 4px' }}>{who ? 'Según mi equipo' : 'Según el equipo'}</h3>
           {allScores.length > 0 ? (
             <>
               <Radar title="Media de todo lo votado" labels={myAxes.map((a) => a.label)} series={[{ name: 'Media de todo lo votado', values: myAxes.map((a) => avgAll[a.key] ?? null), color: '#1864ab' }]} />
-              <p className="muted small" style={{ margin: 0 }}>Es la media de lo que te han votado en {allScores.length} {allScores.length === 1 ? 'encuesta general' : 'encuestas generales'}.</p>
+              <p className="muted small" style={{ margin: 0 }}>Es la media de lo que {who ? 'te' : 'le'} han votado en {allScores.length} {allScores.length === 1 ? 'encuesta general' : 'encuestas generales'}.</p>
             </>
-          ) : (<p className="muted small">Cuando haya una encuesta general cerrada con votos suficientes verás aquí tu octógono.</p>)}
-          <h3 style={{ margin: '20px 0 4px' }}>Mis autoevaluaciones <span className="lock">🔒 Solo tú y tu entrenador</span></h3>
-          <p className="muted small">Elige qué quieres ver: todas las habilidades juntas o una sola.</p>
-          {hPicker}
-          {selfPts.length >= 3 ? (
+          ) : (<p className="muted small">Cuando haya una encuesta general cerrada con votos suficientes {who ? 'verás aquí tu octógono.' : 'saldrá aquí su octógono.'}</p>)}
+          <h3 style={{ margin: '20px 0 4px' }}>{who ? 'Mis autoevaluaciones' : 'Sus autoevaluaciones'} <span className="lock">{lockSelf}</span></h3>
+          {selfScoresAll.length > 0 ? (
             <>
-              <LineChart title="Mis autoevaluaciones" points={selfPts} mean={selfMean} />
-              <p className="muted small" style={{ margin: 0 }}>La línea gris es tu media. ▲ verde: por encima de tu media. ▼ rojo: por debajo.</p>
+              <Radar title="Media de las autoevaluaciones" labels={myAxes.map((a) => a.label)} series={[{ name: 'Autoevaluación (media)', values: myAxes.map((a) => avgSelf[a.key] ?? null), color: '#e64980', dashed: true }]} />
+              <p className="muted small" style={{ margin: 0 }}>Media de {selfScoresAll.length} {selfScoresAll.length === 1 ? 'autoevaluación' : 'autoevaluaciones'}.</p>
+              {selfPts.length >= 3 ? (
+                <>
+                  <p className="muted small" style={{ marginTop: 16 }}>Elige qué quieres ver: todas las habilidades juntas o una sola.</p>
+                  {hPicker}
+                  <LineChart title="Evolución de las autoevaluaciones" points={selfPts} mean={selfMean} />
+                  <p className="muted small" style={{ margin: 0 }}>La línea gris es la media. ▲ verde: por encima de la media. ▼ rojo: por debajo.</p>
+                </>
+              ) : (<p className="muted small" style={{ marginTop: 12 }}>La gráfica de evolución saldrá cuando haya 3 autoevaluaciones. De momento hay {selfScoresAll.length}.</p>)}
             </>
-          ) : (<p className="muted small">Tu gráfica aparecerá cuando hayas hecho 3 autoevaluaciones. Llevas {selfPts.length}.</p>)}
+          ) : (<p className="muted small">Todavía no hay autoevaluaciones cerradas.</p>)}
         </section>
       </>
     );
@@ -466,7 +490,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                       return (
                         <section key={o.user_id} className="card">
                           <div className="vc-sum">
-                            <Avatar name={o.name || 'Sin nombre'} position={o.position} />
+                            <Avatar name={o.name || 'Sin nombre'} position={o.position} photo={photoOf(o.user_id)} />
                             <b>{o.name || 'Sin nombre'}</b>
                             {mean !== null && <span className="muted small">Media {fmt(mean)}</span>}
                           </div>
@@ -550,7 +574,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                     return (
                       <section key={o.user_id} className="card">
                         <div className="vc-sum">
-                          <Avatar name={o.name || 'Sin nombre'} position={o.position} />
+                          <Avatar name={o.name || 'Sin nombre'} position={o.position} photo={photoOf(o.user_id)} />
                           <b>{o.name || 'Sin nombre'}</b>
                           <span className="muted small">{total !== null ? `Media ${fmt(total)}` : ''}</span>
                         </div>
@@ -605,8 +629,8 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                       <input type="hidden" name="team" value={id} />
                       <input type="hidden" name="kind" value={kd.kind} />
                       <fieldset className="checks">
-                        <legend>{kd.kind === 'self' ? '¿Quién jugó el partido? Solo ellos recibirán la autoevaluación.' : '¿Quién participa? Todos los marcados votan y son votados. Desmarca al entrenador si no quiere salir.'}</legend>
-                        {active.map((x) => (
+                        <legend>{kd.kind === 'self' ? '¿Quién jugó el partido? Solo ellos recibirán la autoevaluación. Solo salen quienes tienen posición.' : '¿Quién participa? Todos los marcados votan y son votados. Desmarca al entrenador si no quiere salir. Solo salen quienes tienen posición.'}</legend>
+                        {active.filter((x) => !!x.position).map((x) => (
                           <label key={x.user_id} className="chk">
                             <input type="checkbox" name="players" value={x.user_id} defaultChecked /> {nameOf(x)}{x.is_owner ? ' · creador' : x.role === 'coach' ? ' · entrenador' : ''}
                           </label>
@@ -660,8 +684,12 @@ export default async function Equipo({ params, searchParams }: { params: Promise
           </div>
           {active.map((x) => (
             <div className="row" key={x.user_id}>
-              <Avatar name={nameOf(x)} position={x.position} />
+              <Avatar name={nameOf(x)} position={x.position} photo={x.profiles?.photo_url} />
               <span className="grow"><b>{nameOf(x)}</b>{x.user_id === auth.user!.id ? ' (tú)' : ''}</span>
+              <details className="photo-box">
+                <summary>Foto</summary>
+                <PhotoUpload team={id} user={x.user_id} />
+              </details>
               <ActionForm action={changePosition}>
                 <input type="hidden" name="team" value={id} />
                 <input type="hidden" name="user" value={x.user_id} />
