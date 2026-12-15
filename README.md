@@ -5,7 +5,7 @@ Version de Arzea solo para el equipo **Fondo de bikini**. Al entrar sale el logi
 ## Puesta en marcha (una sola vez)
 
 1. Crea un proyecto **nuevo** en Supabase (por ejemplo `arzea-fbk`).
-2. En *SQL Editor* pega y ejecuta **todo** el archivo `supabase/fbk_setup.sql` (crea las tablas, el equipo y los jugadores).
+2. En *SQL Editor* pega y ejecuta **todo** el archivo `supabase/fbk_setup.sql` (crea las tablas, el equipo, los jugadores y el creador).
 3. En *Authentication → Sign In / Providers → Email* apaga **Confirm email**.
 4. Crea el proyecto en Vercel desde este repositorio y define estas variables:
    - `NEXT_PUBLIC_SUPABASE_URL`

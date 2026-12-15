@@ -183,3 +183,5 @@ main { padding-bottom: 56px; }
 .open-box[open] summary.btn { margin-bottom: 12px; }
 
 .code-input { text-align: center; letter-spacing: .35em; font-size: 1.5rem; font-weight: 700; }
+
+.btn-row { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; margin-top: 4px; }

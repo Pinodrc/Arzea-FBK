@@ -1,4 +1,5 @@
 import Link from 'next/link';
+import { currentUser } from '../lib/auth';
 import { createClient } from '../lib/supabase/server';
 import { logout } from '../app/auth/actions';
 
@@ -6,8 +7,7 @@ export default async function Header() {
   let signedIn = false;
   try {
     const supabase = await createClient();
-    const { data } = await supabase.auth.getUser();
-    signedIn = !!data.user;
+    signedIn = !!(await currentUser(supabase));
   } catch {
     signedIn = false;
   }

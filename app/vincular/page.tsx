@@ -1,6 +1,7 @@
 import { redirect } from 'next/navigation';
 import Notices from '../../components/Notices';
 import RosterSelect from '../../components/RosterSelect';
+import { currentUser } from '../../lib/auth';
 import { createClient } from '../../lib/supabase/server';
 import { claimRoster } from '../auth/actions';
 
@@ -9,9 +10,9 @@ export const metadata = { title: 'Elige quién eres' };
 export default async function Vincular({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
   const supabase = await createClient();
-  const { data } = await supabase.auth.getUser();
-  if (!data.user) redirect('/entrar');
-  const { data: ms } = await supabase.from('memberships').select('team_id').eq('user_id', data.user.id).eq('status', 'active').limit(1);
+  const user = await currentUser(supabase);
+  if (!user) redirect('/entrar');
+  const { data: ms } = await supabase.from('memberships').select('team_id').eq('user_id', user.id).eq('status', 'active').limit(1);
   const teamId = ((ms ?? [])[0] as { team_id: string } | undefined)?.team_id;
   if (teamId) redirect(`/equipos/${teamId}`);
   const free = ((await supabase.rpc('fbk_roster_free')).data ?? []) as { id: string; name: string; position_label: string | null; role: string }[];

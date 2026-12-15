@@ -2,6 +2,7 @@ import Link from 'next/link';
 import { redirect } from 'next/navigation';
 import Notices from '../../components/Notices';
 import RosterSelect from '../../components/RosterSelect';
+import { currentUser } from '../../lib/auth';
 import { createClient } from '../../lib/supabase/server';
 import { login, signup } from '../auth/actions';
 
@@ -10,8 +11,7 @@ export const metadata = { title: 'Entrar' };
 export default async function Entrar({ searchParams }: { searchParams: Promise<Record<string, string | undefined>> }) {
   const sp = await searchParams;
   const supabase = await createClient();
-  const { data } = await supabase.auth.getUser();
-  if (data.user) redirect('/');
+  if (await currentUser(supabase)) redirect('/');
   const registro = sp.modo === 'registro';
   const free = registro ? ((await supabase.rpc('fbk_roster_free')).data ?? []) as { id: string; name: string; position_label: string | null; role: string }[] : [];
 

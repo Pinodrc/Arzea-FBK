@@ -1,15 +1,17 @@
 import Link from 'next/link';
 import { notFound, redirect } from 'next/navigation';
 import ActionForm from '../../../components/ActionForm';
+import CancelButton from '../../../components/CancelButton';
 import Avatar from '../../../components/Avatar';
 import Notices from '../../../components/Notices';
 import LineChart from '../../../components/LineChart';
 import Radar from '../../../components/Radar';
 import ScoreSlider from '../../../components/ScoreSlider';
+import { currentUser } from '../../../lib/auth';
 import { createClient } from '../../../lib/supabase/server';
 import { UUID } from '../../../lib/util';
 import type { Axis, Member, Position, Round, RoundResult } from '../../../lib/types';
-import { changePosition, closeRound, openRound, saveVote, unlinkMember } from './actions';
+import { addPlayer, changePosition, closeRound, openRound, saveVote, setCoach, unlinkMember } from './actions';
 
 type SP = Record<string, string | undefined>;
 
@@ -19,12 +21,13 @@ export default async function Equipo({ params, searchParams }: { params: Promise
   if (!UUID.test(id)) notFound();
 
   const supabase = await createClient();
-  const { data: auth } = await supabase.auth.getUser();
-  if (!auth.user) redirect(`/entrar?next=/equipos/${id}`);
+  const user = await currentUser(supabase);
+  if (!user) redirect(`/entrar?next=/equipos/${id}`);
+  const auth = { user };
 
   const [{ data: team }, { data: m }, { data: p }] = await Promise.all([
     supabase.from('teams').select('id,name,created_by').eq('id', id).maybeSingle(),
-    supabase.from('memberships').select('user_id,role,status,position,profiles(display_name)').eq('team_id', id),
+    supabase.from('memberships').select('user_id,role,status,position,is_owner,profiles(display_name,is_ghost)').eq('team_id', id),
     supabase.from('positions').select('key,label,plural,sort,axis_template').order('sort'),
   ]);
   if (!team) notFound();
@@ -45,7 +48,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
   }
 
   const myId = auth.user.id;
-  const isOwner = team.created_by === myId;
+  const isOwner = !!me.is_owner;
   const isCoach = me.role === 'coach';
   const isAdmin = isCoach || isOwner;
   const isPlayer = me.role === 'player';
@@ -118,8 +121,8 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                   <div className="row" key={x.user_id}>
                     <Avatar name={nameOf(x)} position={x.position} />
                     <span className="grow"><b>{nameOf(x)}</b>{x.user_id === auth.user!.id ? ' (tú)' : ''}</span>
-                    {x.role === 'coach' && <span className="chip chip-plain">Entrenador</span>}
-                    {x.user_id === team.created_by && <span className="chip chip-plain">Creador</span>}
+                    {x.is_owner ? <span className="chip chip-plain">Creador</span> : x.role === 'coach' ? <span className="chip chip-plain">Entrenador</span> : null}
+                    {x.profiles?.is_ghost && <span className="chip chip-plain">Aún no ha entrado</span>}
                   </div>
                 ))}
               </div>
@@ -605,14 +608,17 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                         <legend>{kd.kind === 'self' ? '¿Quién jugó el partido? Solo ellos recibirán la autoevaluación.' : '¿Quién participa? Todos los marcados votan y son votados. Desmarca al entrenador si no quiere salir.'}</legend>
                         {active.map((x) => (
                           <label key={x.user_id} className="chk">
-                            <input type="checkbox" name="players" value={x.user_id} defaultChecked /> {nameOf(x)}{x.role === 'coach' ? ' · entrenador' : ''}
+                            <input type="checkbox" name="players" value={x.user_id} defaultChecked /> {nameOf(x)}{x.is_owner ? ' · creador' : x.role === 'coach' ? ' · entrenador' : ''}
                           </label>
                         ))}
                       </fieldset>
                       <label className="field">Nombre (opcional)
                         <input type="text" name="nombre" maxLength={60} placeholder={kd.kind === 'self' ? 'Por ejemplo: Jornada 3' : 'Por ejemplo: Inicio de temporada'} />
                       </label>
-                      <button className="btn btn-sm" type="submit">Abrir ahora</button>
+                      <div className="btn-row">
+                        <button className="btn btn-sm" type="submit">Abrir ahora</button>
+                        <CancelButton />
+                      </div>
                     </ActionForm>
                   </details>
                 ) : (
@@ -642,7 +648,16 @@ export default async function Equipo({ params, searchParams }: { params: Promise
 
         <section className="card">
           <h2 style={{ fontSize: '1.3rem' }}>Plantilla y posiciones</h2>
-          <p className="muted small">Aquí cambias la posición de cada jugador. Si alguien eligió un nombre que no era el suyo, pulsa Desvincular para liberarlo.</p>
+          <p className="muted small">Aquí cambias la posición de cada jugador. {isOwner ? 'Como creador, tú decides quién más es entrenador (puede hacer encuestas y ver las autoevaluaciones). ' : ''}Si alguien eligió un nombre que no era el suyo, pulsa Desvincular para liberarlo.</p>
+          <div className="row" style={{ alignItems: 'flex-start' }}>
+            <b style={{ marginTop: 8 }}>Añadir jugador</b>
+            <ActionForm action={addPlayer}>
+              <input type="hidden" name="team" value={id} />
+              <input type="text" name="nombre" maxLength={40} placeholder="Nombre" required aria-label="Nombre del jugador nuevo" style={{ margin: 0 }} />
+              {posSelect('posicion', null, 'Sin posición')}
+              <button className="btn btn-sm" type="submit">Añadir</button>
+            </ActionForm>
+          </div>
           {active.map((x) => (
             <div className="row" key={x.user_id}>
               <Avatar name={nameOf(x)} position={x.position} />
@@ -653,7 +668,16 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                 {posSelect('posicion', x.position, 'Sin posición')}
                 <button className="btn btn-ghost btn-sm" type="submit">Guardar</button>
               </ActionForm>
-              {x.user_id !== myId && (
+              {isOwner && !x.is_owner && (
+                <ActionForm action={setCoach}>
+                  <input type="hidden" name="team" value={id} />
+                  <input type="hidden" name="user" value={x.user_id} />
+                  <button className="btn btn-ghost btn-sm" name="coach" value={x.role === 'coach' ? '0' : '1'} type="submit">
+                    {x.role === 'coach' ? 'Quitar de entrenador' : 'Hacer entrenador'}
+                  </button>
+                </ActionForm>
+              )}
+              {x.user_id !== myId && !x.is_owner && !x.profiles?.is_ghost && (
                 <details>
                   <summary>Desvincular</summary>
                   <ActionForm action={unlinkMember}>
@@ -675,8 +699,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
   return (
     <div className="wrap" style={{ paddingTop: 28 }}>
       <h1 style={{ fontSize: '2rem', marginTop: 0 }}>{team.name}</h1>
-      <span className="chip chip-plain">{isCoach ? 'Entrenador' : 'Jugador'}</span>{' '}
-      {isOwner && <span className="chip chip-plain">Creador</span>}
+      <span className="chip chip-plain">{isOwner ? 'Creador' : isCoach ? 'Entrenador' : 'Jugador'}</span>
       <nav className="tabs" aria-label="Secciones del equipo">
         {tab('plantilla', 'Plantilla')}
         {tab('ejes', 'Habilidades')}

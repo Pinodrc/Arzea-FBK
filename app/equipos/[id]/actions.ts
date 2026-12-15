@@ -65,3 +65,14 @@ export async function unlinkMember(_: FormState, fd: FormData): Promise<FormStat
   const team = text(fd, 'team');
   return run(team, (s) => s.rpc('fbk_unlink', { p_user: text(fd, 'user') }), 'Jugador desvinculado: su nombre vuelve a estar libre.');
 }
+
+export async function setCoach(_: FormState, fd: FormData): Promise<FormState> {
+  const team = text(fd, 'team');
+  const coach = text(fd, 'coach') === '1';
+  return run(team, (s) => s.rpc('fbk_set_coach', { p_user: text(fd, 'user'), p_coach: coach }), coach ? 'Ahora es entrenador.' : 'Ya no es entrenador.');
+}
+
+export async function addPlayer(_: FormState, fd: FormData): Promise<FormState> {
+  const team = text(fd, 'team');
+  return run(team, (s) => s.rpc('fbk_add_player', { p_name: text(fd, 'nombre'), p_position: text(fd, 'posicion') || null }), 'Jugador añadido. Ya sale en la lista de quien se registra.');
+}

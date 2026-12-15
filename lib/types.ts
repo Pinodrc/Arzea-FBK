@@ -5,7 +5,8 @@ export type Member = {
   role: 'coach' | 'player';
   status: 'pending' | 'active' | 'rejected';
   position: string | null;
-  profiles: { display_name: string } | null;
+  is_owner?: boolean;
+  profiles: { display_name: string; is_ghost?: boolean } | null;
 };
 export type Result = { ok: boolean; error?: string; [k: string]: unknown } | null;
 export type FormState = { ok: boolean; message: string } | null;

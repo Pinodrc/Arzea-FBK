@@ -21,9 +21,9 @@ export async function middleware(request: NextRequest) {
     },
   });
 
-  const { data } = await supabase.auth.getUser();
+  const { data } = await supabase.auth.getClaims();
   const path = request.nextUrl.pathname;
-  if (!data.user && path.startsWith('/equipos')) {
+  if (!data?.claims?.sub && path.startsWith('/equipos')) {
     const to = request.nextUrl.clone();
     to.pathname = '/entrar';
     to.search = `?next=${encodeURIComponent(path)}`;

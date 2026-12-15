@@ -1,6 +1,6 @@
 type Free = { id: string; name: string; position_label: string | null; role: string };
 
-export const rosterLabel = (x: Free) => `${x.name}${x.role === 'coach' ? ' · entrenador' : x.position_label ? ` · ${x.position_label}` : ''}`;
+export const rosterLabel = (x: Free) => `${x.name}${x.role === 'owner' ? ' · creador' : x.role === 'coach' ? ' · entrenador' : x.position_label ? ` · ${x.position_label}` : ''}`;
 
 // Desplegable con los jugadores que todavia nadie ha elegido.
 export default function RosterSelect({ list }: { list: Free[] }) {
