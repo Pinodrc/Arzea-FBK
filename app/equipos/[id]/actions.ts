@@ -34,7 +34,7 @@ export async function openRound(_: FormState, fd: FormData): Promise<FormState> 
   if (!self && players.length < 2) return { ok: false, message: 'Marca al menos a dos personas para que puedan votarse.' };
   return run(
     team,
-    (s) => s.rpc('open_round', { p_team: team, p_name: text(fd, 'nombre'), p_kind: self ? 'self' : 'peer', p_players: players }),
+    (s) => s.rpc('open_round', { p_team: team, p_name: text(fd, 'nombre'), p_kind: self ? 'self' : 'peer', p_players: players, p_phase: ['ida', 'vuelta'].includes(text(fd, 'phase')) ? text(fd, 'phase') : 'suelta' }),
     'Encuesta abierta. Tus jugadores la verán al entrar en el equipo.',
   );
 }
@@ -78,4 +78,15 @@ export async function setCoach(_: FormState, fd: FormData): Promise<FormState> {
 export async function addPlayer(_: FormState, fd: FormData): Promise<FormState> {
   const team = text(fd, 'team');
   return run(team, (s) => s.rpc('fbk_add_player', { p_name: text(fd, 'nombre'), p_position: text(fd, 'posicion') || null }), 'Jugador añadido. Ya sale en la lista de quien se registra.');
+}
+
+export async function renameRound(_: FormState, fd: FormData): Promise<FormState> {
+  const team = text(fd, 'team');
+  return run(team, (s) => s.rpc('rename_round', { p_round: text(fd, 'round'), p_name: text(fd, 'nombre') }), 'Nombre cambiado.');
+}
+
+export async function setPhases(_: FormState, fd: FormData): Promise<FormState> {
+  const team = text(fd, 'team');
+  const phases = fd.getAll('phases').map(String).filter((x) => ['ida', 'vuelta', 'suelta'].includes(x));
+  return run(team, (s) => s.rpc('set_visible_phases', { p_team: team, p_phases: phases }), 'Guardado ✓');
 }

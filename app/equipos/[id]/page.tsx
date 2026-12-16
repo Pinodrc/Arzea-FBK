@@ -5,14 +5,14 @@ import CancelButton from '../../../components/CancelButton';
 import Avatar from '../../../components/Avatar';
 import PhotoUpload from '../../../components/PhotoUpload';
 import Notices from '../../../components/Notices';
-import LineChart from '../../../components/LineChart';
+import LineChart, { groupColor } from '../../../components/LineChart';
 import Radar from '../../../components/Radar';
 import ScoreSlider from '../../../components/ScoreSlider';
 import { currentUser } from '../../../lib/auth';
 import { createClient } from '../../../lib/supabase/server';
 import { UUID } from '../../../lib/util';
 import type { Axis, Member, Position, Round, RoundResult } from '../../../lib/types';
-import { addPlayer, changePosition, closeRound, openRound, saveVote, setCoach, unlinkMember } from './actions';
+import { addPlayer, changePosition, closeRound, openRound, renameRound, saveVote, setCoach, setPhases, unlinkMember } from './actions';
 
 type SP = Record<string, string | undefined>;
 
@@ -58,18 +58,20 @@ export default async function Equipo({ params, searchParams }: { params: Promise
   const active = members.filter((x) => x.status === 'active').sort(byPos);
   const photoOf = (uid: string) => members.find((x) => x.user_id === uid)?.profiles?.photo_url ?? null;
   const pending = members.filter((x) => x.status === 'pending');
-  const { data: rd } = await supabase.from('rounds').select('id,number,name,status,kind').eq('team_id', id).order('number', { ascending: false });
+  const { data: rd } = await supabase.from('rounds').select('id,number,name,status,kind,phase').eq('team_id', id).order('number', { ascending: false });
   const rounds = (rd ?? []) as Round[];
   const openPeer = rounds.find((r) => r.status === 'open' && r.kind === 'peer') ?? null;
   const openSelf = rounds.find((r) => r.status === 'open' && r.kind === 'self') ?? null;
   const closedRounds = rounds.filter((r) => r.status === 'closed');
   const openIds = rounds.filter((r) => r.status === 'open').map((r) => r.id);
   const none = Promise.resolve({ data: [] as unknown[] });
-  const [{ data: pd }, { data: mv }, { data: mpd }] = await Promise.all([
+  const [{ data: pd }, { data: mv }, { data: mpd }, { data: vpd }] = await Promise.all([
     openIds.length ? supabase.from('round_participants').select('round_id,user_id').in('round_id', openIds) : none,
     openIds.length ? supabase.from('round_votes').select('round_id,target_id,scores').in('round_id', openIds) : none,
     supabase.from('round_participants').select('round_id').eq('user_id', myId).limit(1),
+    supabase.from('teams').select('visible_phases').eq('id', id).maybeSingle(),
   ]);
+  const visiblePhases: string[] = (vpd as { visible_phases?: string[] } | null)?.visible_phases ?? ['ida', 'vuelta', 'suelta'];
   const partsOf: Record<string, string[]> = {};
   for (const x of (pd ?? []) as { round_id: string; user_id: string }[]) {
     if (!partsOf[x.round_id]) partsOf[x.round_id] = [];
@@ -90,18 +92,23 @@ export default async function Equipo({ params, searchParams }: { params: Promise
   const peerDone = !!openPeer && inPeer && targets.every((t) => !!votesOf[openPeer.id]?.[t.user_id]);
   const selfDone = !!openSelf && inSelf && !!votesOf[openSelf.id]?.[myId];
   const kindName = (k: string) => (k === 'self' ? 'Autoevaluación' : 'General');
-  const roundLabel = (r: Round) => `${kindName(r.kind)} ${r.number}${r.name ? ` · ${r.name}` : ''}`;
+  const phaseTag = (r: Round) => (r.kind === 'self' && r.phase !== 'suelta' ? ` (${r.phase})` : '');
+  const roundLabel = (r: Round) => `${kindName(r.kind)} ${r.number}${phaseTag(r)}${r.name ? ` · ${r.name}` : ''}`;
   const resLabel = (r: Round) => (r.status === 'open' ? `${roundLabel(r)} (provisional)` : roundLabel(r));
   type Prog = { ok: boolean; done?: number; total?: number } | null;
   const fmt = (n: number) => n.toFixed(1).replace('.', ',');
   const canVote = isPlayer || inPeer || inSelf;
   const canMedias = isPlayer || hasSelfHistory;
   const allowed = ['plantilla', 'ejes', 'club'].concat(canVote ? ['votar'] : [], canMedias ? ['medias'] : [], isAdmin ? ['gestion', 'jugador'] : []);
+  const pendingCount = (openPeer && inPeer && !peerDone ? 1 : 0) + (openSelf && inSelf && !selfDone ? 1 : 0);
   const pending_vote = (!!openPeer && inPeer && !peerDone) || (!!openSelf && inSelf && !selfDone);
   const view = sp.v && allowed.includes(sp.v) ? sp.v : pending_vote ? 'votar' : 'plantilla';
   const nameOf = (x: Member) => x.profiles?.display_name || 'Sin nombre';
-  const tab = (v: string, label: string) => (
-    <Link href={`/equipos/${id}?v=${v}`} aria-current={view === v ? 'page' : undefined}>{label}</Link>
+  const tab = (v: string, label: string, badge = 0) => (
+    <Link href={`/equipos/${id}?v=${v}`} aria-current={view === v ? 'page' : undefined}>
+      {badge > 0 && <span className={`dot${badge > 1 ? ' num' : ''}`} title={`${badge} pendiente${badge > 1 ? 's' : ''}`}>{badge > 1 ? badge : ''}</span>}
+      {label}
+    </Link>
   );
   const posSelect = (name: string, value: string | null, empty: string) => (
     <select name={name} defaultValue={value ?? ''} aria-label="Posición">
@@ -330,13 +337,18 @@ export default async function Equipo({ params, searchParams }: { params: Promise
       if (v.length) avgAll[a.key] = v.reduce((p, c) => p + c, 0) / v.length;
     }
     // Evolucion de mis autoevaluaciones: desde la tercera, con linea de mi media
-    const selfVals: { label: string; value: number }[] = [];
+    const selfVals: { label: string; value: number; group: string }[] = [];
     for (const x of selfAsc) {
       const v = val(scoresOf(x.res, subjId));
-      if (v !== null) selfVals.push({ label: String(x.r.number), value: v });
+      if (v !== null) selfVals.push({ label: String(x.r.number), value: v, group: x.r.phase });
     }
-    const selfMean = selfVals.length ? selfVals.reduce((p, c) => p + c.value, 0) / selfVals.length : null;
-    const selfPts = selfVals.map((p) => ({ ...p, flag: flagVs(p.value, selfMean) }));
+    // cada vuelta tiene su propia media (a partir de 3 jornadas) y no se mezcla con la otra
+    const selfMeans: { group: string; value: number }[] = [];
+    for (const g of ['ida', 'vuelta', 'suelta']) {
+      const pts = selfVals.filter((q) => q.group === g);
+      if (pts.length >= 3) selfMeans.push({ group: g, value: pts.reduce((p2, c2) => p2 + c2.value, 0) / pts.length });
+    }
+    const selfPts = selfVals.map((p) => ({ ...p, flag: flagVs(p.value, selfMeans.find((q) => q.group === p.group)?.value ?? null) }));
 
     const selfScoresAll = selfAsc.map((x) => scoresOf(x.res, subjId)).filter((x): x is Record<string, number> => x !== null);
     const avgSelf: Record<string, number> = {};
@@ -439,8 +451,13 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                 <>
                   <p className="muted small" style={{ marginTop: 16 }}>Elige qué quieres ver: todas las habilidades juntas o una sola.</p>
                   {hPicker}
-                  <LineChart title="Evolución de las autoevaluaciones" points={selfPts} mean={selfMean} />
-                  <p className="muted small" style={{ margin: 0 }}>La línea gris es la media. ▲ verde: por encima de la media. ▼ rojo: por debajo.</p>
+                  <LineChart title="Evolución de las autoevaluaciones" points={selfPts} means={selfMeans} />
+                  <div className="legend">
+                    {(['ida', 'vuelta', 'suelta'] as const).filter((g) => selfPts.some((q) => q.group === g)).map((g) => (
+                      <span key={g}><i style={{ borderColor: groupColor(g) }} />{g === 'ida' ? 'Ida (1.ª vuelta)' : g === 'vuelta' ? 'Vuelta (2.ª vuelta)' : 'Sueltas'}</span>
+                    ))}
+                  </div>
+                  <p className="muted small" style={{ margin: 0 }}>Cada punto es una jornada. La línea discontinua es la media de su vuelta (con 3 jornadas o más). ▲ verde: por encima de la media de su vuelta. ▼ rojo: por debajo.</p>
                 </>
               ) : (<p className="muted small" style={{ marginTop: 12 }}>La gráfica de evolución saldrá cuando haya 3 autoevaluaciones. De momento hay {selfScoresAll.length}.</p>)}
             </>
@@ -646,6 +663,14 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                           </label>
                         ))}
                       </fieldset>
+                      {kd.kind === 'self' && (
+                        <fieldset className="checks">
+                          <legend>¿De qué vuelta es esta jornada? Sirve para juntar las jornadas de cada vuelta en la gráfica.</legend>
+                          <label className="chk"><input type="radio" name="phase" value="ida" /> Ida (1.ª vuelta)</label>
+                          <label className="chk"><input type="radio" name="phase" value="vuelta" /> Vuelta (2.ª vuelta)</label>
+                          <label className="chk"><input type="radio" name="phase" value="suelta" defaultChecked /> Suelta (no cuenta para ninguna vuelta)</label>
+                        </fieldset>
+                      )}
                       <label className="field">Nombre (opcional)
                         <input type="text" name="nombre" maxLength={60} placeholder={kd.kind === 'self' ? 'Por ejemplo: Jornada 3' : 'Por ejemplo: Inicio de temporada'} />
                       </label>
@@ -658,6 +683,14 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                 ) : (
                   <>
                     <p><b>{roundLabel(open)}</b> está abierta.{pg?.ok ? ` Han terminado ${pg.done} de ${pg.total} jugadores.` : ''}</p>
+                    <div className="row" style={{ marginBottom: 10 }}>
+                      <ActionForm action={renameRound}>
+                        <input type="hidden" name="team" value={id} />
+                        <input type="hidden" name="round" value={open.id} />
+                        <input type="text" name="nombre" defaultValue={open.name} maxLength={60} placeholder="Nombre de la encuesta" aria-label="Nombre de la encuesta" style={{ margin: 0, flex: '1 1 200px' }} />
+                        <button className="btn btn-ghost btn-sm" type="submit">Cambiar nombre</button>
+                      </ActionForm>
+                    </div>
                     {pg?.voters && pg.voters.length > 0 && (
                       <ul className="axis-list" style={{ marginBottom: 14 }}>
                         {pg.voters.map((v) => (<li key={v.user_id}><b>{v.name || 'Sin nombre'}</b> <span className={v.done ? 'vote-done' : 'muted small'}>{v.done ? '✓ Ha terminado' : 'Falta'}</span></li>))}
@@ -677,6 +710,17 @@ export default async function Equipo({ params, searchParams }: { params: Promise
               </div>
             );
           })}
+          <div className="survey-box">
+            <h3>Qué vueltas ven los jugadores</h3>
+            <p className="muted small">Marca qué autoevaluaciones pueden ver los jugadores en su gráfica. Tú las ves todas siempre.</p>
+            <ActionForm action={setPhases}>
+              <input type="hidden" name="team" value={id} />
+              <label className="chk"><input type="checkbox" name="phases" value="ida" defaultChecked={visiblePhases.includes('ida')} /> Ida (1.ª vuelta)</label>
+              <label className="chk"><input type="checkbox" name="phases" value="vuelta" defaultChecked={visiblePhases.includes('vuelta')} /> Vuelta (2.ª vuelta)</label>
+              <label className="chk"><input type="checkbox" name="phases" value="suelta" defaultChecked={visiblePhases.includes('suelta')} /> Sueltas</label>
+              <button className="btn btn-sm" type="submit" style={{ marginTop: 6 }}>Guardar</button>
+            </ActionForm>
+          </div>
           {closedRounds.length > 0 && <p className="muted small" style={{ marginTop: 14, marginBottom: 0 }}>Encuestas cerradas: {closedRounds.map(roundLabel).join(' · ')}. Los resultados están en la pestaña Club.</p>}
         </section>
 
@@ -741,7 +785,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
       <nav className="tabs" aria-label="Secciones del equipo">
         {tab('plantilla', 'Plantilla')}
         {tab('ejes', 'Habilidades')}
-        {canVote && tab('votar', 'Encuesta')}
+        {canVote && tab('votar', 'Encuesta', pendingCount)}
         {canMedias && tab('medias', 'Mis medias')}
         {tab('club', 'Club')}
         {isAdmin && tab('gestion', 'Gestión')}

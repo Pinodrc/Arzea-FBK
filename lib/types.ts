@@ -10,7 +10,7 @@ export type Member = {
 };
 export type Result = { ok: boolean; error?: string; [k: string]: unknown } | null;
 export type FormState = { ok: boolean; message: string } | null;
-export type Round = { id: string; number: number; name: string; status: 'open' | 'closed'; kind: 'peer' | 'self' };
+export type Round = { id: string; number: number; name: string; status: 'open' | 'closed'; kind: 'peer' | 'self'; phase: 'ida' | 'vuelta' | 'suelta' };
 export type RoundResult = {
   user_id: string;
   name: string;

@@ -191,3 +191,7 @@ main { padding-bottom: 56px; }
 .avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .photo-box summary { color: var(--ink); font-weight: 700; }
 .photo-box input[type='file'] { max-width: 100%; }
+
+/* Puntito de pendientes en la pestaña Encuesta */
+.tabs a .dot { display: inline-flex; align-items: center; justify-content: center; min-width: 10px; height: 10px; border-radius: 999px; background: var(--gold); color: var(--navy); font-size: .7rem; font-weight: 800; line-height: 1; margin-right: 6px; vertical-align: middle; }
+.tabs a .dot.num { min-width: 18px; height: 18px; padding: 0 4px; }
