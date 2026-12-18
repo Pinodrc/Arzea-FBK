@@ -90,3 +90,40 @@ export async function setPhases(_: FormState, fd: FormData): Promise<FormState> 
   const phases = fd.getAll('phases').map(String).filter((x) => ['ida', 'vuelta', 'suelta'].includes(x));
   return run(team, (s) => s.rpc('set_visible_phases', { p_team: team, p_phases: phases }), 'Guardado ✓');
 }
+
+export async function setCompare(_: FormState, fd: FormData): Promise<FormState> {
+  const team = text(fd, 'team');
+  const allow = text(fd, 'allow') === '1';
+  return run(team, (s) => s.rpc('set_allow_compare', { p_team: team, p_allow: allow }), allow ? 'Comparaciones activadas.' : 'Comparaciones desactivadas para los jugadores.');
+}
+
+export async function classifyRound(_: FormState, fd: FormData): Promise<FormState> {
+  const team = text(fd, 'team');
+  const md = Number(text(fd, 'matchday'));
+  return run(
+    team,
+    (s) => s.rpc('classify_round', { p_round: text(fd, 'round'), p_phase: text(fd, 'phase') || null, p_stage: text(fd, 'stage') || null, p_matchday: Number.isInteger(md) && md > 0 ? md : null }),
+    'Guardado ✓',
+  );
+}
+
+export async function createNotice(_: FormState, fd: FormData): Promise<FormState> {
+  const team = text(fd, 'team');
+  const md = Number(text(fd, 'jornada'));
+  return run(
+    team,
+    (s) => s.rpc('create_notice', { p_team: team, p_matchday: Number.isInteger(md) && md > 0 ? md : null, p_rival: text(fd, 'rival'), p_starts_local: text(fd, 'fecha'), p_place: text(fd, 'lugar'), p_notes: text(fd, 'notas') }),
+    'Aviso publicado. Lo verá todo el equipo arriba de las pestañas.',
+  );
+}
+
+export async function deleteNotice(_: FormState, fd: FormData): Promise<FormState> {
+  const team = text(fd, 'team');
+  return run(team, (s) => s.rpc('delete_notice', { p_notice: text(fd, 'notice') }), 'Aviso borrado.');
+}
+
+export async function setAttendance(_: FormState, fd: FormData): Promise<FormState> {
+  const team = text(fd, 'team');
+  const yes = text(fd, 'status') === 'yes';
+  return run(team, (s) => s.rpc('set_attendance', { p_notice: text(fd, 'notice'), p_status: yes ? 'yes' : 'no' }), yes ? 'Apuntado: vas ✓' : 'Apuntado: no vas.');
+}

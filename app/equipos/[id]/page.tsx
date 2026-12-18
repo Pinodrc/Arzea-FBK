@@ -12,7 +12,7 @@ import { currentUser } from '../../../lib/auth';
 import { createClient } from '../../../lib/supabase/server';
 import { UUID } from '../../../lib/util';
 import type { Axis, Member, Position, Round, RoundResult } from '../../../lib/types';
-import { addPlayer, changePosition, closeRound, openRound, renameRound, saveVote, setCoach, setPhases, unlinkMember } from './actions';
+import { addPlayer, changePosition, classifyRound, closeRound, createNotice, deleteNotice, openRound, renameRound, saveVote, setAttendance, setCoach, setCompare, setPhases, unlinkMember } from './actions';
 
 type SP = Record<string, string | undefined>;
 
@@ -58,20 +58,38 @@ export default async function Equipo({ params, searchParams }: { params: Promise
   const active = members.filter((x) => x.status === 'active').sort(byPos);
   const photoOf = (uid: string) => members.find((x) => x.user_id === uid)?.profiles?.photo_url ?? null;
   const pending = members.filter((x) => x.status === 'pending');
-  const { data: rd } = await supabase.from('rounds').select('id,number,name,status,kind,phase').eq('team_id', id).order('number', { ascending: false });
+  const { data: rd } = await supabase.from('rounds').select('id,number,name,status,kind,phase,stage,matchday').eq('team_id', id).order('number', { ascending: false });
   const rounds = (rd ?? []) as Round[];
   const openPeer = rounds.find((r) => r.status === 'open' && r.kind === 'peer') ?? null;
   const openSelf = rounds.find((r) => r.status === 'open' && r.kind === 'self') ?? null;
   const closedRounds = rounds.filter((r) => r.status === 'closed');
   const openIds = rounds.filter((r) => r.status === 'open').map((r) => r.id);
   const none = Promise.resolve({ data: [] as unknown[] });
-  const [{ data: pd }, { data: mv }, { data: mpd }, { data: vpd }] = await Promise.all([
+  const [{ data: pd }, { data: mv }, { data: mpd }, { data: vpd }, { data: nd }, { data: ad }] = await Promise.all([
     openIds.length ? supabase.from('round_participants').select('round_id,user_id').in('round_id', openIds) : none,
     openIds.length ? supabase.from('round_votes').select('round_id,target_id,scores').in('round_id', openIds) : none,
     supabase.from('round_participants').select('round_id').eq('user_id', myId).limit(1),
-    supabase.from('teams').select('visible_phases').eq('id', id).maybeSingle(),
+    supabase.from('teams').select('visible_phases,allow_compare').eq('id', id).maybeSingle(),
+    supabase.from('match_notices').select('id,matchday,rival,starts_at,place,notes').eq('team_id', id).order('starts_at', { ascending: false }).limit(30),
+    supabase.from('match_attendance').select('notice_id,user_id,status'),
   ]);
   const visiblePhases: string[] = (vpd as { visible_phases?: string[] } | null)?.visible_phases ?? ['ida', 'vuelta', 'suelta'];
+  const allowCompare: boolean = (vpd as { allow_compare?: boolean } | null)?.allow_compare ?? true;
+  type Notice = { id: string; matchday: number | null; rival: string; starts_at: string; place: string; notes: string };
+  const notices = (nd ?? []) as Notice[];
+  const attendance = (ad ?? []) as { notice_id: string; user_id: string; status: 'yes' | 'no' }[];
+  const nowMs = new Date().getTime();
+  const isPast = (n: Notice) => new Date(n.starts_at).getTime() < nowMs - 12 * 3600 * 1000;
+  const currentNotice = notices.filter((n) => !isPast(n)).sort((x, y) => x.starts_at.localeCompare(y.starts_at))[0] ?? null;
+  const myAtt = currentNotice ? (attendance.find((x) => x.notice_id === currentNotice.id && x.user_id === myId)?.status ?? null) : null;
+  let noticeCounts: { yes: number; no: number; total: number } | null = null;
+  if (currentNotice) {
+    const { data: nc } = await supabase.rpc('notice_counts', { p_notice: currentNotice.id });
+    const c = nc as { ok: boolean; yes?: number; no?: number; total?: number } | null;
+    if (c?.ok) noticeCounts = { yes: c.yes ?? 0, no: c.no ?? 0, total: c.total ?? 0 };
+  }
+  const fmtDate = (iso: string) => new Intl.DateTimeFormat('es-ES', { timeZone: 'Europe/Madrid', weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
+  const noticeTitle = (n: Notice) => `${n.matchday ? `Jornada ${n.matchday}` : 'Aviso'}${n.rival ? ` · vs ${n.rival}` : ''}`;
   const partsOf: Record<string, string[]> = {};
   for (const x of (pd ?? []) as { round_id: string; user_id: string }[]) {
     if (!partsOf[x.round_id]) partsOf[x.round_id] = [];
@@ -93,13 +111,16 @@ export default async function Equipo({ params, searchParams }: { params: Promise
   const selfDone = !!openSelf && inSelf && !!votesOf[openSelf.id]?.[myId];
   const kindName = (k: string) => (k === 'self' ? 'Autoevaluación' : 'General');
   const phaseTag = (r: Round) => (r.kind === 'self' && r.phase !== 'suelta' ? ` (${r.phase})` : '');
-  const roundLabel = (r: Round) => `${kindName(r.kind)} ${r.number}${phaseTag(r)}${r.name ? ` · ${r.name}` : ''}`;
+  const STAGE_NAMES: Record<string, string> = { ida_inicio: '1.ª vuelta, principio', ida_medio: '1.ª vuelta, mitad', ida_final: '1.ª vuelta, final', vuelta_inicio: '2.ª vuelta, principio', vuelta_medio: '2.ª vuelta, mitad', vuelta_final: '2.ª vuelta, final', suelta: 'suelta' };
+  const stageTag = (r: Round) => (r.kind === 'peer' && r.stage ? ` (${STAGE_NAMES[r.stage] ?? r.stage})` : '');
+  const mdTag = (r: Round) => (r.kind === 'self' && r.matchday ? ` · J${r.matchday}` : '');
+  const roundLabel = (r: Round) => `${kindName(r.kind)} ${r.number}${phaseTag(r)}${stageTag(r)}${mdTag(r)}${r.name ? ` · ${r.name}` : ''}`;
   const resLabel = (r: Round) => (r.status === 'open' ? `${roundLabel(r)} (provisional)` : roundLabel(r));
   type Prog = { ok: boolean; done?: number; total?: number } | null;
   const fmt = (n: number) => n.toFixed(1).replace('.', ',');
   const canVote = isPlayer || inPeer || inSelf;
   const canMedias = isPlayer || hasSelfHistory;
-  const allowed = ['plantilla', 'ejes', 'club'].concat(canVote ? ['votar'] : [], canMedias ? ['medias'] : [], isAdmin ? ['gestion', 'jugador'] : []);
+  const allowed = ['plantilla', 'ejes', 'club'].concat(canVote ? ['votar'] : [], canMedias ? ['medias'] : [], isAdmin ? ['gestion', 'jugador', 'avisos'] : []);
   const pendingCount = (openPeer && inPeer && !peerDone ? 1 : 0) + (openSelf && inSelf && !selfDone ? 1 : 0);
   const pending_vote = (!!openPeer && inPeer && !peerDone) || (!!openSelf && inSelf && !selfDone);
   const view = sp.v && allowed.includes(sp.v) ? sp.v : pending_vote ? 'votar' : 'plantilla';
@@ -340,7 +361,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
     const selfVals: { label: string; value: number; group: string }[] = [];
     for (const x of selfAsc) {
       const v = val(scoresOf(x.res, subjId));
-      if (v !== null) selfVals.push({ label: String(x.r.number), value: v, group: x.r.phase });
+      if (v !== null) selfVals.push({ label: String(x.r.matchday ?? x.r.number), value: v, group: x.r.phase });
     }
     // cada vuelta tiene su propia media (a partir de 3 jornadas) y no se mezcla con la otra
     const selfMeans: { group: string; value: number }[] = [];
@@ -415,9 +436,9 @@ export default async function Equipo({ params, searchParams }: { params: Promise
                     const d = v != null && pv != null ? Math.round((v - pv) * 10) / 10 : null;
                     return (
                       <li key={a.key}>
-                        <b>{a.label}: {v != null ? fmt(v) : '—'}</b>
+                        <b>{a.label}: <span className={d !== null && d > 0 ? 'up-val' : undefined}>{v != null ? fmt(v) : '—'}</span></b>
                         {sv != null && <span className="muted small"> · {who ? 'tu autoevaluación' : 'su autoevaluación'}: {fmt(sv)}</span>}
-                        {d !== null && d !== 0 && <span className={`delta ${d > 0 ? 'up' : 'down'}`}>{d > 0 ? '▲ +' : '▼ '}{fmt(d)} respecto a la anterior</span>}
+                        {d !== null && d > 0 && <span className="delta up">▲ +{fmt(d)} respecto a la anterior</span>}
                       </li>
                     );
                   })}
@@ -465,6 +486,59 @@ export default async function Equipo({ params, searchParams }: { params: Promise
         </section>
       </>
     );
+  } else if (view === 'avisos') {
+    body = (
+      <>
+        <section className="card" style={{ marginBottom: 20 }}>
+          <h2 style={{ fontSize: '1.3rem' }}>Nuevo aviso de jornada</h2>
+          <p className="muted small">Saldrá arriba de las pestañas para todo el equipo, con los botones Voy y No voy. La hora es la de España peninsular.</p>
+          <ActionForm action={createNotice}>
+            <input type="hidden" name="team" value={id} />
+            <label className="field">Jornada
+              <input type="number" name="jornada" min={1} max={99} placeholder="12" />
+            </label>
+            <label className="field">Rival
+              <input type="text" name="rival" maxLength={80} placeholder="Por ejemplo: Neo Osuna" />
+            </label>
+            <label className="field">Fecha y hora
+              <input type="datetime-local" name="fecha" required />
+            </label>
+            <label className="field">Lugar
+              <input type="text" name="lugar" maxLength={120} placeholder="Pabellón y dirección" />
+            </label>
+            <label className="field">Nota (opcional)
+              <input type="text" name="notas" maxLength={300} placeholder="Por ejemplo: quedamos 45 minutos antes" />
+            </label>
+            <button className="btn" type="submit">Publicar aviso</button>
+          </ActionForm>
+        </section>
+        {notices.length === 0 && <p className="muted">Todavía no has publicado ningún aviso.</p>}
+        {notices.map((n) => {
+          const rows = attendance.filter((x) => x.notice_id === n.id);
+          const yes = active.filter((mb) => rows.some((x) => x.user_id === mb.user_id && x.status === 'yes'));
+          const no = active.filter((mb) => rows.some((x) => x.user_id === mb.user_id && x.status === 'no'));
+          const none = active.filter((mb) => !rows.some((x) => x.user_id === mb.user_id));
+          const names = (list: Member[]) => (list.length ? list.map((x) => nameOf(x)).join(', ') : '—');
+          return (
+            <section key={n.id} className="card" style={{ marginBottom: 12 }}>
+              <h3 style={{ margin: 0 }}>{noticeTitle(n)} {isPast(n) && <span className="chip chip-plain">Pasado</span>}</h3>
+              <p className="muted small" style={{ margin: '2px 0 10px' }}>{fmtDate(n.starts_at)}{n.place ? ` · ${n.place}` : ''}</p>
+              <p style={{ margin: '0 0 6px' }}><b>Van ({yes.length} de {active.length}):</b> {names(yes)}</p>
+              <p style={{ margin: '0 0 6px' }}><b>No van ({no.length}):</b> {names(no)}</p>
+              <p style={{ margin: '0 0 10px' }}><b>Sin responder ({none.length}):</b> {names(none)}</p>
+              <details className="photo-box">
+                <summary>Borrar aviso</summary>
+                <ActionForm action={deleteNotice}>
+                  <input type="hidden" name="team" value={id} />
+                  <input type="hidden" name="notice" value={n.id} />
+                  <button className="btn btn-danger btn-sm" type="submit">Confirmar: borrar aviso</button>
+                </ActionForm>
+              </details>
+            </section>
+          );
+        })}
+      </>
+    );
   } else if (view === 'club') {
     const { data: ax } = await supabase.from('axes').select('template_key,sort,key,label,low,high').order('sort');
     const axes = (ax ?? []) as Axis[];
@@ -477,6 +551,42 @@ export default async function Equipo({ params, searchParams }: { params: Promise
         <Link href={`/equipos/${id}?v=club`} aria-current={tab2 === 'general' ? 'true' : undefined}>General</Link>
         <Link href={`/equipos/${id}?v=club&t=auto`} aria-current={tab2 === 'auto' ? 'true' : undefined}>Autoevaluaciones 🔒</Link>
       </nav>
+    );
+    const STAGE_OPTS: [string, string][] = [['', 'Sin clasificar'], ['ida_inicio', '1.ª vuelta · principio'], ['ida_medio', '1.ª vuelta · mitad'], ['ida_final', '1.ª vuelta · final'], ['vuelta_inicio', '2.ª vuelta · principio'], ['vuelta_medio', '2.ª vuelta · mitad'], ['vuelta_final', '2.ª vuelta · final'], ['suelta', 'Suelta']];
+    const classifyCard = (
+      <section className="card" style={{ marginBottom: 16 }}>
+        <details className="photo-box">
+          <summary>Todas las encuestas · clasificar (entrenador)</summary>
+          <p className="muted small">Marca a qué parte de la temporada pertenece cada encuesta. En las autoevaluaciones, además, el número de jornada (por ejemplo, la 1 de la 2.ª vuelta).</p>
+          {rounds.length === 0 && <p className="muted small">Todavía no hay encuestas.</p>}
+          {rounds.map((r) => (
+            <div key={r.id} className="survey-box">
+              <p style={{ margin: '0 0 6px' }}><b>{roundLabel(r)}</b> <span className="muted small">{r.status === 'open' ? 'abierta' : 'cerrada'}</span></p>
+              <div className="row">
+                <ActionForm action={classifyRound}>
+                  <input type="hidden" name="team" value={id} />
+                  <input type="hidden" name="round" value={r.id} />
+                  {r.kind === 'peer' ? (
+                    <select name="stage" defaultValue={r.stage ?? ''} aria-label="Etapa de la temporada">
+                      {STAGE_OPTS.map(([v, l]) => (<option key={v} value={v}>{l}</option>))}
+                    </select>
+                  ) : (
+                    <>
+                      <select name="phase" defaultValue={r.phase} aria-label="Vuelta">
+                        <option value="ida">1.ª vuelta (ida)</option>
+                        <option value="vuelta">2.ª vuelta (vuelta)</option>
+                        <option value="suelta">Suelta</option>
+                      </select>
+                      <input type="number" name="matchday" min={1} max={99} defaultValue={r.matchday ?? ''} placeholder="Jornada nº" aria-label="Número de jornada" style={{ width: 130, margin: 0 }} />
+                    </>
+                  )}
+                  <button className="btn btn-ghost btn-sm" type="submit">Guardar</button>
+                </ActionForm>
+              </div>
+            </div>
+          ))}
+        </details>
+      </section>
     );
     if (tab2 === 'auto') {
       const selS = closedSelf.find((r) => r.id === sp.s) ?? closedSelf[0];
@@ -571,10 +681,161 @@ export default async function Equipo({ params, searchParams }: { params: Promise
         const groups = [...positions.map((x) => x.key), '']
           .map((k) => ({ k, list: res.filter((x) => (x.position ?? '') === k) }))
           .filter((g) => g.list.length > 0);
-        body = (
+        const cmpEligible = res.filter((x) => x.scores);
+        const posLabel = (k: string | null) => positions.find((x) => x.key === k)?.label ?? '';
+        const canCompare = allowCompare || isAdmin;
+        const compareCard = canCompare ? (
+          <section className="card compare-card">
+            <div>
+              <b>Comparar jugadores</b>
+              <p className="muted small" style={{ margin: '2px 0 0' }}>
+                {isAdmin ? (allowCompare ? 'Los jugadores también pueden comparar estadísticas.' : 'Las comparaciones están desactivadas para los jugadores.') : 'Elige 2 o 3 jugadores y compara sus estadísticas.'}
+              </p>
+            </div>
+            <div className="btn-row">
+              {cmpEligible.length >= 2 && (<Link className="btn btn-sm" href={`/equipos/${id}?v=club&r=${sel.id}&c=pick`}>Comparar jugadores</Link>)}
+              {isAdmin && (
+                <ActionForm action={setCompare}>
+                  <input type="hidden" name="team" value={id} />
+                  <button className="btn btn-ghost btn-sm" name="allow" value={allowCompare ? '0' : '1'} type="submit">{allowCompare ? 'Desactivar comparaciones' : 'Activar comparaciones'}</button>
+                </ActionForm>
+              )}
+            </div>
+          </section>
+        ) : null;
+        let cmpBody: React.ReactNode = null;
+        if ((sp.c === 'pick' || sp.c === 'view') && canCompare) {
+          const COLORS = ['#1864ab', '#e8590c', '#2b8a3e'];
+          const uniq = Array.from(new Set([sp.a, sp.b, sp.d].filter((v): v is string => !!v && UUID.test(v))));
+          const chosen = uniq.map((u) => cmpEligible.find((x) => x.user_id === u)).filter((x): x is RoundResult => !!x);
+          const sameTpl = chosen.length > 0 && chosen.every((x) => x.template === chosen[0].template);
+          const back = `/equipos/${id}?v=club&r=${sel.id}`;
+          if (sp.c === 'view' && chosen.length >= 2 && chosen.length <= 3 && sameTpl) {
+            const mode = sp.m === 'junt' ? 'junt' : 'sep';
+            const tplC = chosen[0].template;
+            const axs = axesOf(tplC);
+            const base = `${back}&c=view&a=${uniq[0]}&b=${uniq[1]}${uniq[2] ? `&d=${uniq[2]}` : ''}`;
+            const rows = axs.map((a) => {
+              const vs = chosen.map((c) => ({ c, v: c.scores![a.key] ?? null })).filter((q): q is { c: RoundResult; v: number } => q.v !== null).sort((p1, p2) => p2.v - p1.v);
+              const lead = vs[0];
+              const diff = vs.length > 1 ? lead.v - vs[1].v : 0;
+              return { a, lead, diff };
+            });
+            cmpBody = (
+              <>
+                <p style={{ margin: '0 0 14px' }}>
+                  <Link className="btn btn-ghost btn-sm" href={back}>← Volver a estadísticas</Link>{' '}
+                  <Link className="btn btn-ghost btn-sm" href={`${back}&c=pick&a=${uniq[0]}&b=${uniq[1]}${uniq[2] ? `&d=${uniq[2]}` : ''}&m=${mode}`}>Cambiar jugadores</Link>
+                </p>
+                {provBanner}
+                <nav className="round-pick" aria-label="Cómo verlos">
+                  <Link href={`${base}&m=sep`} aria-current={mode === 'sep' ? 'true' : undefined}>Por separado</Link>
+                  <Link href={`${base}&m=junt`} aria-current={mode === 'junt' ? 'true' : undefined}>Juntos</Link>
+                </nav>
+                {mode === 'sep' ? (
+                  <div className="club-grid">
+                    {chosen.map((c, i) => {
+                      const total = avg(tplC, c.scores);
+                      return (
+                        <section key={c.user_id} className="card">
+                          <div className="vc-sum">
+                            <Avatar name={c.name || 'Sin nombre'} position={c.position} photo={photoOf(c.user_id)} />
+                            <b>{c.name || 'Sin nombre'}</b>
+                            {total !== null && <span className="muted small">Media {fmt(total)}</span>}
+                          </div>
+                          <Radar title={`Habilidades de ${c.name}`} labels={axs.map((a) => a.label)} series={[{ name: c.name, values: vals(tplC, c.scores), color: COLORS[i] }]} />
+                          <ul className="axis-list">
+                            {axs.map((a) => (<li key={a.key}><b>{a.label}: {c.scores![a.key] != null ? fmt(c.scores![a.key]) : '—'}</b></li>))}
+                          </ul>
+                        </section>
+                      );
+                    })}
+                  </div>
+                ) : (
+                  <section className="card">
+                    <Radar title="Comparación de jugadores" labels={axs.map((a) => a.label)} series={chosen.map((c, i) => ({ name: c.name, values: vals(tplC, c.scores), color: COLORS[i] }))} />
+                    <div className="legend">
+                      {chosen.map((c, i) => (<span key={c.user_id}><i style={{ borderColor: COLORS[i] }} />{c.name}</span>))}
+                    </div>
+                    <div style={{ overflowX: 'auto', marginTop: 12 }}>
+                      <table className="cmp-table">
+                        <thead>
+                          <tr><th></th>{chosen.map((c, i) => (<th key={c.user_id} style={{ color: COLORS[i] }}>{c.name}</th>))}</tr>
+                        </thead>
+                        <tbody>
+                          {rows.map(({ a, lead, diff }) => (
+                            <tr key={a.key}>
+                              <td>{a.label}</td>
+                              {chosen.map((c) => {
+                                const v = c.scores![a.key];
+                                return (<td key={c.user_id} className={lead && diff >= 0.1 && lead.c.user_id === c.user_id ? 'best' : undefined}>{v != null ? fmt(v) : '—'}</td>);
+                              })}
+                            </tr>
+                          ))}
+                        </tbody>
+                      </table>
+                    </div>
+                    <div style={{ textAlign: 'center', margin: '18px 0 6px' }}>
+                      {sp.x === '1'
+                        ? <Link className="btn btn-ghost" href={`${base}&m=junt`}>Ocultar comparación</Link>
+                        : <Link className="btn" href={`${base}&m=junt&x=1`}>Comparar</Link>}
+                    </div>
+                    {sp.x === '1' && (
+                      <ul className="axis-list">
+                        {rows.map(({ a, lead, diff }) => (
+                          <li key={a.key}>
+                            <b>{a.label}:</b>{' '}
+                            {lead && diff >= 0.1 ? <span><b>{lead.c.name}</b> destaca (+{fmt(diff)} sobre el siguiente)</span> : <span className="muted">empate</span>}
+                          </li>
+                        ))}
+                        <li><b>Media general:</b> {chosen.map((c) => `${c.name} ${fmt(avg(tplC, c.scores) ?? 0)}`).join(' · ')}</li>
+                      </ul>
+                    )}
+                  </section>
+                )}
+              </>
+            );
+          } else {
+            const problem = sp.c === 'view'
+              ? (chosen.length < 2 ? 'Elige al menos 2 jugadores distintos.' : !sameTpl ? 'El líbero solo se puede comparar con otros líberos. Elige jugadores del mismo tipo.' : null)
+              : null;
+            cmpBody = (
+              <>
+                <p style={{ margin: '0 0 14px' }}><Link className="btn btn-ghost btn-sm" href={back}>← Volver a estadísticas</Link></p>
+                {problem && <p className="notice notice-error">{problem}</p>}
+                <form method="get" action={`/equipos/${id}`} className="card">
+                  <input type="hidden" name="v" value="club" />
+                  <input type="hidden" name="r" value={sel.id} />
+                  <input type="hidden" name="c" value="view" />
+                  <h2 style={{ fontSize: '1.3rem' }}>Comparar jugadores</h2>
+                  <p className="muted small">Elige 2 o 3 jugadores. El líbero solo se puede comparar con otros líberos.</p>
+                  {[0, 1, 2].map((i) => (
+                    <label className="field" key={i}>{i === 2 ? 'Jugador 3 (opcional)' : `Jugador ${i + 1}`}
+                      <select name={['a', 'b', 'd'][i]} defaultValue={uniq[i] ?? ''} required={i < 2}>
+                        <option value="">{i === 2 ? '— ninguno —' : 'Elige…'}</option>
+                        {cmpEligible.map((x) => (<option key={x.user_id} value={x.user_id}>{x.name || 'Sin nombre'} · {posLabel(x.position) || 'sin posición'}</option>))}
+                      </select>
+                    </label>
+                  ))}
+                  <fieldset className="checks">
+                    <legend>¿Cómo quieres verlos?</legend>
+                    <label className="chk"><input type="radio" name="m" value="sep" defaultChecked={sp.m !== 'junt'} /> Por separado (un octógono por jugador)</label>
+                    <label className="chk"><input type="radio" name="m" value="junt" defaultChecked={sp.m === 'junt'} /> Juntos (todos en el mismo octógono)</label>
+                  </fieldset>
+                  <div className="btn-row">
+                    <button className="btn" type="submit">Comparar</button>
+                    <Link className="btn btn-ghost" href={back}>Cancelar</Link>
+                  </div>
+                </form>
+              </>
+            );
+          }
+        }
+        body = cmpBody ?? (
           <>
             {picker}
             {provBanner}
+            {compareCard}
             <div className="club-grid">
               {avgCampo && (
                 <section className="card">
@@ -626,7 +887,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
       }
     }
     }
-    body = (<>{toggle}{body}</>);
+    body = (<>{toggle}{isAdmin && classifyCard}{body}</>);
   } else {
     type Prog = { ok: boolean; total?: number; done?: number; voters?: { user_id: string; name: string; done: boolean }[] | null } | null;
     const progs: Record<string, Prog> = {};
@@ -782,12 +1043,37 @@ export default async function Equipo({ params, searchParams }: { params: Promise
     <div className="wrap" style={{ paddingTop: 28 }}>
       <h1 style={{ fontSize: '2rem', marginTop: 0 }}>{team.name}</h1>
       <span className="chip chip-plain">{isOwner ? 'Creador' : isCoach ? 'Entrenador' : 'Jugador'}</span>
+      {currentNotice && (
+        <section className="notice-card" aria-label="Aviso de jornada">
+          <div>
+            <b>{noticeTitle(currentNotice)}</b>
+            <p className="muted small" style={{ margin: '2px 0 0' }}>{fmtDate(currentNotice.starts_at)}{currentNotice.place ? ` · ${currentNotice.place}` : ''}</p>
+            {currentNotice.notes && <p className="small" style={{ margin: '4px 0 0' }}>{currentNotice.notes}</p>}
+          </div>
+          <div className="notice-actions">
+            <ActionForm action={setAttendance}>
+              <input type="hidden" name="team" value={id} />
+              <input type="hidden" name="notice" value={currentNotice.id} />
+              <div className="btn-row">
+                <button className={myAtt === 'yes' ? 'btn btn-sm' : 'btn btn-ghost btn-sm'} name="status" value="yes" type="submit">✓ Voy</button>
+                <button className={myAtt === 'no' ? 'btn btn-sm btn-danger' : 'btn btn-ghost btn-sm'} name="status" value="no" type="submit">✗ No voy</button>
+              </div>
+            </ActionForm>
+            {noticeCounts && (
+              <p className="muted small" style={{ margin: 0 }}>
+                Van {noticeCounts.yes} de {noticeCounts.total} personas del equipo{isAdmin ? <> · <Link href={`/equipos/${id}?v=avisos`}>Ver quién va</Link></> : null}.
+              </p>
+            )}
+          </div>
+        </section>
+      )}
       <nav className="tabs" aria-label="Secciones del equipo">
         {tab('plantilla', 'Plantilla')}
         {tab('ejes', 'Habilidades')}
         {canVote && tab('votar', 'Encuesta', pendingCount)}
         {canMedias && tab('medias', 'Mis medias')}
         {tab('club', 'Club')}
+        {isAdmin && tab('avisos', 'Avisos')}
         {isAdmin && tab('gestion', 'Gestión')}
       </nav>
       {pending_vote && view !== 'votar' && (
