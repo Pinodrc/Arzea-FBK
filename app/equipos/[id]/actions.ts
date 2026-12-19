@@ -112,7 +112,7 @@ export async function createNotice(_: FormState, fd: FormData): Promise<FormStat
   const md = Number(text(fd, 'jornada'));
   return run(
     team,
-    (s) => s.rpc('create_notice', { p_team: team, p_matchday: Number.isInteger(md) && md > 0 ? md : null, p_rival: text(fd, 'rival'), p_starts_local: text(fd, 'fecha'), p_place: text(fd, 'lugar'), p_notes: text(fd, 'notas') }),
+    (s) => s.rpc('create_notice', { p_team: team, p_matchday: Number.isInteger(md) && md > 0 ? md : null, p_rival: text(fd, 'rival'), p_starts_local: text(fd, 'fecha'), p_place: text(fd, 'lugar'), p_notes: text(fd, 'notas'), p_url: text(fd, 'url') }),
     'Aviso publicado. Lo verá todo el equipo arriba de las pestañas.',
   );
 }

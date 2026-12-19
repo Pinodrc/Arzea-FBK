@@ -197,11 +197,17 @@ main { padding-bottom: 56px; }
 .tabs a .dot.num { min-width: 18px; height: 18px; padding: 0 4px; }
 
 /* Avisos de jornada, comparar y numeritos verdes */
-.notice-card { display: flex; gap: 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; background: #fff8e1; border: 1px solid var(--gold); border-radius: 12px; padding: 12px 16px; margin: 12px 0 0; }
-.notice-actions { display: grid; gap: 6px; justify-items: start; }
+.notice-card { background: #fff8e1; border: 1px solid var(--gold); border-radius: 12px; padding: 8px 12px; margin: 10px 0 0; }
 .compare-card { display: flex; gap: 16px; justify-content: space-between; align-items: center; flex-wrap: wrap; margin-bottom: 16px; padding: 12px 16px; }
 .cmp-table { width: 100%; border-collapse: collapse; }
 .cmp-table th, .cmp-table td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: center; }
 .cmp-table th:first-child, .cmp-table td:first-child { text-align: left; }
 .cmp-table td.best { font-weight: 800; color: #1e6b32; }
 .up-val { color: #1e8e3e; }
+
+/* Aviso de jornada compacto */
+.notice-title { margin: 0 0 6px; font-size: .95rem; line-height: 1.3; }
+.notice-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
+.notice-details { margin-top: 6px; }
+.notice-details summary { color: var(--ink); font-weight: 700; font-size: .85rem; cursor: pointer; }
+.notice-body { padding: 8px 0 2px; }

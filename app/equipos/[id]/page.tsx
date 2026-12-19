@@ -70,12 +70,12 @@ export default async function Equipo({ params, searchParams }: { params: Promise
     openIds.length ? supabase.from('round_votes').select('round_id,target_id,scores').in('round_id', openIds) : none,
     supabase.from('round_participants').select('round_id').eq('user_id', myId).limit(1),
     supabase.from('teams').select('visible_phases,allow_compare').eq('id', id).maybeSingle(),
-    supabase.from('match_notices').select('id,matchday,rival,starts_at,place,notes').eq('team_id', id).order('starts_at', { ascending: false }).limit(30),
+    supabase.from('match_notices').select('id,matchday,rival,starts_at,place,place_url,notes').eq('team_id', id).order('starts_at', { ascending: false }).limit(30),
     supabase.from('match_attendance').select('notice_id,user_id,status'),
   ]);
   const visiblePhases: string[] = (vpd as { visible_phases?: string[] } | null)?.visible_phases ?? ['ida', 'vuelta', 'suelta'];
   const allowCompare: boolean = (vpd as { allow_compare?: boolean } | null)?.allow_compare ?? true;
-  type Notice = { id: string; matchday: number | null; rival: string; starts_at: string; place: string; notes: string };
+  type Notice = { id: string; matchday: number | null; rival: string; starts_at: string; place: string; place_url: string; notes: string };
   const notices = (nd ?? []) as Notice[];
   const attendance = (ad ?? []) as { notice_id: string; user_id: string; status: 'yes' | 'no' }[];
   const nowMs = new Date().getTime();
@@ -89,6 +89,8 @@ export default async function Equipo({ params, searchParams }: { params: Promise
     if (c?.ok) noticeCounts = { yes: c.yes ?? 0, no: c.no ?? 0, total: c.total ?? 0 };
   }
   const fmtDate = (iso: string) => new Intl.DateTimeFormat('es-ES', { timeZone: 'Europe/Madrid', weekday: 'long', day: 'numeric', month: 'long', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
+  const fmtShort = (iso: string) => new Intl.DateTimeFormat('es-ES', { timeZone: 'Europe/Madrid', weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }).format(new Date(iso));
+  const safeUrl = (u: string) => (/^https?:\/\/\S+$/i.test(u) ? u : null);
   const noticeTitle = (n: Notice) => `${n.matchday ? `Jornada ${n.matchday}` : 'Aviso'}${n.rival ? ` · vs ${n.rival}` : ''}`;
   const partsOf: Record<string, string[]> = {};
   for (const x of (pd ?? []) as { round_id: string; user_id: string }[]) {
@@ -506,6 +508,10 @@ export default async function Equipo({ params, searchParams }: { params: Promise
             <label className="field">Lugar
               <input type="text" name="lugar" maxLength={120} placeholder="Pabellón y dirección" />
             </label>
+            <label className="field">Enlace del sitio (opcional)
+              <input type="url" name="url" maxLength={500} placeholder="https://maps.app.goo.gl/..." />
+              <span className="hint">Los jugadores verán un botón &quot;Ir al sitio&quot; que abre este enlace.</span>
+            </label>
             <label className="field">Nota (opcional)
               <input type="text" name="notas" maxLength={300} placeholder="Por ejemplo: quedamos 45 minutos antes" />
             </label>
@@ -522,7 +528,7 @@ export default async function Equipo({ params, searchParams }: { params: Promise
           return (
             <section key={n.id} className="card" style={{ marginBottom: 12 }}>
               <h3 style={{ margin: 0 }}>{noticeTitle(n)} {isPast(n) && <span className="chip chip-plain">Pasado</span>}</h3>
-              <p className="muted small" style={{ margin: '2px 0 10px' }}>{fmtDate(n.starts_at)}{n.place ? ` · ${n.place}` : ''}</p>
+              <p className="muted small" style={{ margin: '2px 0 10px' }}>{fmtDate(n.starts_at)}{n.place ? ` · ${n.place}` : ''}{safeUrl(n.place_url) ? <> · <a href={safeUrl(n.place_url) as string} target="_blank" rel="noopener noreferrer">Ir al sitio</a></> : null}</p>
               <p style={{ margin: '0 0 6px' }}><b>Van ({yes.length} de {active.length}):</b> {names(yes)}</p>
               <p style={{ margin: '0 0 6px' }}><b>No van ({no.length}):</b> {names(no)}</p>
               <p style={{ margin: '0 0 10px' }}><b>Sin responder ({none.length}):</b> {names(none)}</p>
@@ -1045,26 +1051,32 @@ export default async function Equipo({ params, searchParams }: { params: Promise
       <span className="chip chip-plain">{isOwner ? 'Creador' : isCoach ? 'Entrenador' : 'Jugador'}</span>
       {currentNotice && (
         <section className="notice-card" aria-label="Aviso de jornada">
-          <div>
-            <b>{noticeTitle(currentNotice)}</b>
-            <p className="muted small" style={{ margin: '2px 0 0' }}>{fmtDate(currentNotice.starts_at)}{currentNotice.place ? ` · ${currentNotice.place}` : ''}</p>
-            {currentNotice.notes && <p className="small" style={{ margin: '4px 0 0' }}>{currentNotice.notes}</p>}
-          </div>
-          <div className="notice-actions">
+          <p className="notice-title"><b>{noticeTitle(currentNotice)}</b> <span className="muted small">· {fmtShort(currentNotice.starts_at)}</span></p>
+          <div className="notice-row">
             <ActionForm action={setAttendance}>
               <input type="hidden" name="team" value={id} />
               <input type="hidden" name="notice" value={currentNotice.id} />
-              <div className="btn-row">
+              <div className="btn-row" style={{ marginTop: 0 }}>
                 <button className={myAtt === 'yes' ? 'btn btn-sm' : 'btn btn-ghost btn-sm'} name="status" value="yes" type="submit">✓ Voy</button>
                 <button className={myAtt === 'no' ? 'btn btn-sm btn-danger' : 'btn btn-ghost btn-sm'} name="status" value="no" type="submit">✗ No voy</button>
               </div>
             </ActionForm>
-            {noticeCounts && (
-              <p className="muted small" style={{ margin: 0 }}>
-                Van {noticeCounts.yes} de {noticeCounts.total} personas del equipo{isAdmin ? <> · <Link href={`/equipos/${id}?v=avisos`}>Ver quién va</Link></> : null}.
-              </p>
-            )}
+            {noticeCounts && <span className="muted small">Van {noticeCounts.yes} de {noticeCounts.total}</span>}
           </div>
+          <details className="notice-details">
+            <summary>Más información</summary>
+            <div className="notice-body">
+              <p style={{ margin: 0 }}>{fmtDate(currentNotice.starts_at)}</p>
+              {currentNotice.place && <p style={{ margin: '4px 0 0' }}>{currentNotice.place}</p>}
+              {currentNotice.notes && <p className="small" style={{ margin: '4px 0 0' }}>{currentNotice.notes}</p>}
+              {safeUrl(currentNotice.place_url) && (
+                <p style={{ margin: '10px 0 0' }}>
+                  <a className="btn btn-sm" href={safeUrl(currentNotice.place_url) as string} target="_blank" rel="noopener noreferrer">Ir al sitio</a>
+                </p>
+              )}
+              {isAdmin && <p className="small" style={{ margin: '10px 0 0' }}><Link href={`/equipos/${id}?v=avisos`}>Ver quién va</Link></p>}
+            </div>
+          </details>
         </section>
       )}
       <nav className="tabs" aria-label="Secciones del equipo">
